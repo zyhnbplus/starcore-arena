@@ -6,6 +6,12 @@ import { CONFIG } from '/shared/data/config.js';
 
 export class LobbyScene extends Phaser.Scene {
   constructor() { super('Lobby'); }
+  preload() {
+    this.load.image('hero-idle', '/assets/hero-idle.png');
+    this.load.image('hero-run', '/assets/hero-run.png');
+    this.load.image('hero-attack', '/assets/hero-attack.png');
+    this.load.image('bg', '/assets/bg.jpg');
+  }
   create() {
     this.el = document.getElementById('lobby');
     this.el.classList.remove('hidden');
@@ -23,7 +29,9 @@ export class LobbyScene extends Phaser.Scene {
   renderEntry() {
     this.inRoom = false;
     this.el.innerHTML = `
-      <h1>⭐ 星核平台乱斗</h1><div class="sub">2-4人联机 · 选装备与技能卡 · 平台乱斗 180 秒</div>
+      <div class="hero-wrap"><img class="hero-img" src="/assets/hero-attack.png" alt="星核战士">
+      <div><h1>⭐ 星核平台乱斗</h1><div class="sub">2-4人联机 · 选装备与技能卡 · 平台乱斗 180 秒</div></div>
+      <img class="hero-img flip" src="/assets/hero-run.png" alt="星核战士"></div>
       <div class="card">
         <div class="row"><input id="name" placeholder="你的昵称" maxlength="12" style="flex:1">
         <button id="create">创建房间</button></div>
