@@ -23,6 +23,13 @@ const SKILL_FX = {
   'shadow-step': [0x9575cd, 0x311b92],
 };
 const fxColors = (id) => SKILL_FX[id] || [0x54f2ff, 0xffb347];
+const PALETTE_BY_SKILL = { fireball: 'fire', meteor: 'fire', 'heavy-smash': 'fire', rage: 'red', 'uppercut': 'gold',
+  'frost-nova': 'ice', 'ice-shard': 'ice', heal: 'green', swift: 'green', 'mana-surge': 'blue',
+  silence: 'purple', 'gravity-well': 'purple', blink: 'purple', 'shadow-step': 'purple',
+  poison: 'poison', 'star-rain': 'gold', 'iron-skin': 'gold', 'arc-bolt': 'blue' };
+// 粒子预算（低/中/高画质）：弱机先保帧率，爽感靠动作帧与播报补
+const FX_SCALE = [0.25, 0.55, 0.85];
+const AURA_BITS = { defense: 1, slowPct: 2, dot: 4, silence: 8, speedPct: 16, skillDmgPct: 32 };
 
 let activeBattle = null; // DOM 触控回调指向当前战斗场景
 let touchBound = false;
@@ -56,7 +63,11 @@ export class BattleScene extends Phaser.Scene {
     this.touchJump = false; this.keyJump = false; this.touchDodge = false; this.keyDodge = false;
     this.jumpDownAt = 0; this.dodgeDownAt = 0; this.jumpReleaseTimer = null; this.dodgeReleaseTimer = null;
     this.lastSentAt = 0; this.ended = false; this.castBuffer = null;
-    this.fpsEma = 60; this.quality = 2; this.qualityCheckAt = 0; // 2高 1中 0低
+    this.fpsEma = 60; this.qualityCheckAt = 0; this.goodChecks = 0; // 2高 1中 0低
+    this.quality = (window.matchMedia && matchMedia('(pointer:coarse)').matches) ? 1 : 2;
+    this.selfPos = null; // 本地角色平滑位置（用最新快照快速跟随，不吃插值延迟）
+    this.predBasic = { stage: 0, cdUntil: 0, comboUntil: 0, at: 0 }; // 普攻本地预测
+    this.predCastAt = 0; this.predJumpAt = 0; this.btnCache = null;
     this.hudAt = 0; this.btnAt = 0; this.hudCache = ''; this.selfCache = '';
     this.killStreaks = new Map(); // playerId -> {count, at} 连杀播报
     this.comboCount = 0; this.comboUntil = 0; // 自己连续命中连击
@@ -104,7 +115,6 @@ export class BattleScene extends Phaser.Scene {
     document.getElementById('result-panel')?.classList.remove('on');
     clearTimeout(this.slowTimer);
     if (this.tweens) this.tweens.timeScale = 1;
-    if (this.anims) this.anims.globalTimeScale = 1;
     viewport.listeners = viewport.listeners.filter(f => f !== this._onViewport);
     (this._offs || []).forEach(off => off());
     clearTimeout(this.jumpReleaseTimer); clearTimeout(this.dodgeReleaseTimer);
@@ -159,14 +169,10 @@ export class BattleScene extends Phaser.Scene {
     this.tweens.add({ targets: [this.banner, this.bannerSub], alpha: 0, duration: 420, delay: 1650 });
   }
   slowMo() {
-    // 击杀慢动作：仅表现层（补间/动画），不影响服务器权威与输入发送
-    this.tweens.timeScale = 0.32;
-    this.anims.globalTimeScale = 0.32;
+    // 击杀慢动作：只放慢特效补间（不拖角色动画/输入反馈），幅度小、时间短
+    this.tweens.timeScale = 0.55;
     clearTimeout(this.slowTimer);
-    this.slowTimer = setTimeout(() => {
-      if (this.tweens) this.tweens.timeScale = 1;
-      if (this.anims) this.anims.globalTimeScale = 1;
-    }, 620);
+    this.slowTimer = setTimeout(() => { if (this.tweens) this.tweens.timeScale = 1; }, 350);
   }
   playerName(id) {
     const p = net.snapshot?.players.find(x => x.id === id);
@@ -248,21 +254,15 @@ export class BattleScene extends Phaser.Scene {
       this.emitters.set(name, em);
     }
   }
-  paletteFor(skillId) {
-    const map = { fireball: 'fire', meteor: 'fire', 'heavy-smash': 'fire', rage: 'red', 'uppercut': 'gold',
-      'frost-nova': 'ice', 'ice-shard': 'ice', heal: 'green', swift: 'green', 'mana-surge': 'blue',
-      silence: 'purple', 'gravity-well': 'purple', blink: 'purple', 'shadow-step': 'purple',
-      poison: 'poison', 'star-rain': 'gold', 'iron-skin': 'gold', 'arc-bolt': 'blue' };
-    return map[skillId] || 'cyan';
-  }
+  paletteFor(skillId) { return PALETTE_BY_SKILL[skillId] || 'cyan'; }
   burst(x, y, palette, count = 14) {
     const em = this.emitters.get(palette) || this.emitters.get('cyan');
-    const n = Math.max(3, Math.round(count * [0.4, 0.7, 1][this.quality]));
+    const n = Math.max(2, Math.round(count * FX_SCALE[this.quality]));
     em.explode(n, x, y);
   }
   rise(x, y, palette, count = 12) {
     const em = this.emitters.get(palette);
-    if (em) em.explode(Math.max(3, Math.round(count * [0.4, 0.7, 1][this.quality])), x, y);
+    if (em) em.explode(Math.max(2, Math.round(count * FX_SCALE[this.quality])), x, y);
   }
   // ===== 对象池：残影 / 拖尾点 =====
   makePools() {
@@ -279,6 +279,44 @@ export class BattleScene extends Phaser.Scene {
       this.trails.push(c);
     }
     this.trailIdx = 0;
+    // 伤害数字池（Text 新建要生成纹理，是命中瞬间的卡顿源）
+    this.dmgTexts = [];
+    for (let i = 0; i < 14; i++) {
+      const t = this.add.text(-999, -999, '', { fontSize: '24px', color: '#ff8a5e', fontStyle: 'bold', stroke: '#2a0505', strokeThickness: 4 })
+        .setOrigin(0.5).setDepth(60).setVisible(false);
+      this.dmgTexts.push(t);
+    }
+    this.dmgIdx = 0;
+    // 光环圈池（替代每次 add.circle + destroy）
+    this.rings = [];
+    for (let i = 0; i < 16; i++) {
+      const c = this.add.circle(-999, -999, 10, 0xffffff, 0.1).setDepth(6).setVisible(false);
+      this.rings.push(c);
+    }
+    this.ringIdx = 0;
+    // 剑弧预渲染贴图 + 精灵池（替代每次 Graphics 描弧）
+    if (!this.textures.exists('slash-arc')) {
+      const g = this.make.graphics({ x: 0, y: 0 }, false);
+      g.lineStyle(13, 0xffffff, 0.9);
+      g.beginPath(); g.arc(100, 100, 84, -1.15, 0.75, false); g.strokePath();
+      g.lineStyle(5, 0xffffff, 1);
+      g.beginPath(); g.arc(100, 100, 72, -1.0, 0.6, false); g.strokePath();
+      g.generateTexture('slash-arc', 200, 200); g.destroy();
+    }
+    this.arcs = [];
+    for (let i = 0; i < 8; i++) {
+      const a = this.add.sprite(-999, -999, 'slash-arc').setDepth(46).setVisible(false);
+      this.arcs.push(a);
+    }
+    this.arcIdx = 0;
+  }
+  spawnDmgText(x, y, label, size, color) {
+    const t = this.dmgTexts[this.dmgIdx++ % this.dmgTexts.length];
+    this.tweens.killTweensOf(t);
+    t.setText(label).setFontSize(size).setColor(color).setPosition(x, y).setAlpha(1).setScale(1.35).setVisible(true);
+    this.tweens.add({ targets: t, scale: 1, duration: 140, ease: 'Back.easeOut' });
+    this.tweens.add({ targets: t, y: y - 56, alpha: 0, duration: 850,
+      onComplete: () => t.setVisible(false) });
   }
   spawnGhost(v, tint) {
     const g = this.ghosts[this.ghostIdx++ % this.ghosts.length];
@@ -294,19 +332,23 @@ export class BattleScene extends Phaser.Scene {
     this.tweens.add({ targets: c, alpha: 0, scale: 0.2, duration: dur, onComplete: () => c.setVisible(false) });
   }
   ring(x, y, r, color, dur = 420, width = 4, fillAlpha = 0.12) {
-    const c = this.add.circle(x, y, Math.max(8, r * 0.25), color, fillAlpha).setDepth(6).setStrokeStyle(width, color, 0.95);
-    this.tweens.add({ targets: c, radius: r, alpha: 0, duration: dur, ease: 'Cubic.easeOut', onComplete: () => c.destroy() });
+    const c = this.rings[this.ringIdx++ % this.rings.length];
+    this.tweens.killTweensOf(c);
+    c.setPosition(x, y).setRadius(Math.max(8, r * 0.25)).setFillStyle(color, fillAlpha)
+      .setStrokeStyle(width, color, 0.95).setAlpha(1).setVisible(true);
+    this.tweens.add({ targets: c, radius: r, alpha: 0, duration: dur, ease: 'Cubic.easeOut',
+      onComplete: () => c.setVisible(false) });
     return c;
   }
   slashArc(x, y, facing, color, big = false) {
-    const g = this.add.graphics().setDepth(46);
-    const R = big ? 96 : 78;
-    g.lineStyle(big ? 13 : 9, color, 0.9);
-    g.beginPath(); g.arc(x, y, R, facing > 0 ? -1.15 : Math.PI - 1.15, facing > 0 ? 0.75 : Math.PI + 0.75, false); g.strokePath();
-    g.lineStyle(4, 0xffffff, 0.95);
-    g.beginPath(); g.arc(x, y, R - 8, facing > 0 ? -1.0 : Math.PI - 1.0, facing > 0 ? 0.6 : Math.PI + 0.6, false); g.strokePath();
-    g.setAlpha(1);
-    this.tweens.add({ targets: g, alpha: 0, scaleX: 1.12, scaleY: 1.12, x: facing * 14, duration: 240, ease: 'Cubic.easeOut', onComplete: () => g.destroy() });
+    const a = this.arcs[this.arcIdx++ % this.arcs.length];
+    this.tweens.killTweensOf(a);
+    const sc = big ? 1.18 : 0.95;
+    a.setPosition(x, y).setTint(color).setFlipX(facing < 0).setAlpha(1)
+      .setScale(sc).setVisible(true);
+    this.tweens.add({ targets: a, alpha: 0, scaleX: sc * 1.14, scaleY: sc * 1.14,
+      x: x + facing * 14, duration: 240, ease: 'Cubic.easeOut',
+      onComplete: () => a.setVisible(false) });
   }
   // ===== 事件与技能特效 =====
   onEvent(e) {
@@ -318,10 +360,7 @@ export class BattleScene extends Phaser.Scene {
         : amt >= 18 ? { size: 29, color: '#ffb347', label: `-${amt}` }
         : amt >= 10 ? { size: 24, color: '#ff8a5e', label: `-${amt}` }
         : { size: 19, color: '#ff6b5e', label: `-${amt}` };
-      const t = this.add.text(e.x + 22, e.y - 52, tier.label, { fontSize: tier.size + 'px', color: tier.color, fontStyle: 'bold', stroke: '#2a0505', strokeThickness: 4 }).setOrigin(0.5).setDepth(60);
-      t.setScale(1.35);
-      this.tweens.add({ targets: t, scale: 1, duration: 140, ease: 'Back.easeOut' });
-      this.tweens.add({ targets: t, y: e.y - 108, alpha: 0, duration: 850, onComplete: () => t.destroy() });
+      this.spawnDmgText(e.x + 22, e.y - 52, tier.label, tier.size, tier.color);
       this.burst(e.x + 22, e.y + 26, this.paletteFor(e.source), amt >= 18 ? 20 : 13);
       // 方向性火花：沿击退方向飞溅
       const dir = e.dir || 1;
@@ -358,14 +397,16 @@ export class BattleScene extends Phaser.Scene {
     } else if (e.type === 'basicAttack') {
       // 普攻专属动作帧（服务器事件带 stage，真人/AI 同路径）: 1横斩 2上挑 3下劈
       const stage = Math.min(3, Math.max(1, e.stage || 1));
+      const predicted = e.playerId === net.playerId
+        && performance.now() - this.predBasic.at < 400 && this.predBasic.stage === stage;
       const v = this.views.get(e.playerId);
-      if (v) {
+      if (v && !predicted) {
         v.attackUntil = this.time.now + (stage === 3 ? 430 : 310);
         v.state = 'basic' + stage;
         v.spr.play('hero-basic' + stage, true);
         v.lungeAt = this.time.now; v.lungeDir = e.facing || 1; v.lungeStage = stage;
       }
-      audio.sfx('swing', { stage });
+      if (!predicted) audio.sfx('swing', { stage });
       // 剑弧与动作帧同步: 横斩平、 上挑高、 下劈低
       const arcY = e.y + (stage === 2 ? -30 : stage === 3 ? 20 : 0);
       this.slashArc(e.x + (e.facing || 1) * 40, arcY, e.facing || 1,
@@ -373,7 +414,8 @@ export class BattleScene extends Phaser.Scene {
       if (stage === 3) this.ring(e.x + (e.facing || 1) * 66, e.y + 16, 58, 0xffd54f, 340, 5, 0.1);
     } else if (e.type === 'skill') {
       const v = this.views.get(e.playerId);
-      if (v) { v.attackUntil = this.time.now + 380; v.state = 'attack'; v.spr.play('hero-attack', true); }
+      const predicted = e.playerId === net.playerId && performance.now() - this.predCastAt < 400;
+      if (v && !predicted) { v.attackUntil = this.time.now + 380; v.state = 'attack'; v.spr.play('hero-attack', true); }
       audio.sfx('skill', { skillId: e.skillId });
       this.skillFx(e, v);
     } else if (e.type === 'aoe') {
@@ -385,7 +427,9 @@ export class BattleScene extends Phaser.Scene {
       else if (e.kind === 'restoreMp') this.rise(cx(v), cy(v) + 26, 'riseBlue', 12);
       else if (e.kind === 'stamina') this.rise(cx(v), cy(v) + 26, 'riseGreen', 7);
     } else if (e.type === 'jump') {
-      if (e.playerId === net.playerId) audio.sfx(e.stage === 2 ? 'doubleJump' : 'jump');
+      if (e.playerId === net.playerId && performance.now() - this.predJumpAt > 350) {
+        audio.sfx(e.stage === 2 ? 'doubleJump' : 'jump');
+      }
       const v = this.views.get(e.playerId);
       if (v) {
         v.stretchUntil = this.time.now + 160;
@@ -586,10 +630,14 @@ export class BattleScene extends Phaser.Scene {
   // ===== 输入：DOM 多点触控 + 键盘 =====
   sendInput(force = false) {
     const now = performance.now();
-    if (!force && now - this.lastSentAt < 16) return;
-    this.lastSentAt = now;
-    this.inputState.move = this.keyMove || this.touchMove;
-    net.send('input', { ...this.inputState });
+    const move = this.keyMove || this.touchMove;
+    if (!force) {
+      if (now - this.lastSentAt < 8) return;               // 合并高频 pointermove
+      if (Math.abs(move - (this.lastSentMove ?? 0)) < 0.04) return; // 没变化不发
+    }
+    this.lastSentAt = now; this.lastSentMove = move;
+    this.inputState.move = move;
+    net.send('input', this.inputState);
   }
   setJump(held) {
     const want = held;
@@ -598,6 +646,14 @@ export class BattleScene extends Phaser.Scene {
       clearTimeout(this.jumpReleaseTimer);
       this.inputState.jump = true; this.jumpDownAt = performance.now();
       this.sendInput(true);
+      // 本地即时反馈：按下就响+拉伸（服务器事件回来不重复播音）
+      const me = net.snapshot?.players.find(p => p.id === net.playerId);
+      if (me && me.alive) {
+        this.predJumpAt = performance.now();
+        audio.sfx(me.onGround ? 'jump' : 'doubleJump');
+        const v = this.views.get(net.playerId);
+        if (v) v.stretchUntil = this.time.now + 160;
+      }
     } else {
       // 最短保持 100ms：保证服务器 tick 必能看到按下（防短按被吞）
       const wait = Math.max(0, 100 - (performance.now() - this.jumpDownAt));
@@ -622,6 +678,11 @@ export class BattleScene extends Phaser.Scene {
   async cast(slot) {
     const me = net.snapshot?.players.find(p => p.id === net.playerId);
     const cd = me?.cooldowns?.[slot] ?? 0;
+    if (me && me.alive && cd <= 0) { // 本地预测动作帧，按下立刻挥（判定仍服务器权威）
+      const v = this.views.get(net.playerId);
+      if (v) { v.attackUntil = this.time.now + 380; v.state = 'attack'; v.spr.play('hero-attack', true); }
+      this.predCastAt = performance.now();
+    }
     if (cd > 0 && cd <= 0.4) { // 技能输入缓冲：冷却将结束时提前按不吞
       this.castBuffer = { slot, at: performance.now() + cd * 1000 };
       return;
@@ -633,7 +694,28 @@ export class BattleScene extends Phaser.Scene {
     }
   }
   basic() {
-    // 普攻连段：本地先播挥砍音的兜底在服务端事件里，这里只发请求（服务端权威判定）
+    // 普攻本地预测：按下立刻播对应段动作帧+挥砍音+剑弧，伤害判定仍服务器权威；
+    // 服务器事件回来时识别为已预测，不重复播放（见 onEvent basicAttack）。
+    const now = performance.now(), pb = this.predBasic;
+    if (now >= pb.cdUntil) {
+      const stage = (now <= pb.comboUntil && pb.stage >= 1 && pb.stage < 3) ? pb.stage + 1 : 1;
+      pb.stage = stage; pb.at = now;
+      pb.comboUntil = now + 950;
+      pb.cdUntil = now + (stage === 3 ? 560 : 340);
+      const me = net.snapshot?.players.find(p => p.id === net.playerId);
+      const v = this.views.get(net.playerId);
+      if (me && me.alive && v) {
+        v.attackUntil = this.time.now + (stage === 3 ? 430 : 310);
+        v.state = 'basic' + stage;
+        v.spr.play('hero-basic' + stage, true);
+        v.lungeAt = this.time.now; v.lungeDir = me.facing || 1; v.lungeStage = stage;
+        audio.sfx('swing', { stage });
+        const cx = v.cont.x + 22, cy = v.cont.y + 32;
+        this.slashArc(cx + (me.facing || 1) * 40, cy + (stage === 2 ? -30 : stage === 3 ? 20 : 0),
+          me.facing || 1, stage === 3 ? 0xffd54f : 0x54f2ff, stage === 3);
+        if (stage === 3) this.ring(cx + (me.facing || 1) * 66, cy + 16, 58, 0xffd54f, 340, 5, 0.1);
+      }
+    }
     net.call('basicAttack');
   }
   setupKeyboard() {
@@ -739,32 +821,43 @@ export class BattleScene extends Phaser.Scene {
     zone.addEventListener('lostpointercapture', joyEnd);
   }
   updateSkillButtons(me) {
-    const ids = ['btn-skill-0', 'btn-skill-1', 'btn-skill-2', 'btn-skill-3'];
-    // 普攻连段指示：●○○ / ●●○ / ●●●
-    const atk = document.getElementById('btn-attack');
-    if (atk) {
-      const combo = me.basicCombo || 0;
-      atk.querySelector('.combo').textContent = '●'.repeat(combo) + '○'.repeat(3 - combo);
+    if (!this.btnCache) {
+      const q = (id) => {
+        const el = document.getElementById(id);
+        return { el, img: el.querySelector('img'), cd: el.querySelector('.cd'),
+          shade: el.querySelector('.shade'), name: el.querySelector('.sk-name'), last: '' };
+      };
+      this.btnCache = { atk: document.getElementById('btn-attack'),
+        combo: document.querySelector('#btn-attack .combo'), comboLast: '',
+        skills: [q('btn-skill-0'), q('btn-skill-1'), q('btn-skill-2'), q('btn-skill-3')] };
     }
+    const bc = this.btnCache;
+    const combo = me.basicCombo || 0;
+    const comboText = '●'.repeat(combo) + '○'.repeat(3 - combo);
+    if (comboText !== bc.comboLast) { bc.comboLast = comboText; bc.combo.textContent = comboText; }
     me.skills.forEach((id, i) => {
-      const sk = SKILL_BY_ID[id], cd = me.cooldowns[i];
-      const el = document.getElementById(ids[i]);
-      if (el.dataset.skillId !== id) {
-        el.dataset.skillId = id;
-        el.querySelector('img').src = '/assets/icons/' + id + '.png';
-        el.querySelector('.sk-name').textContent = sk.name;
+      const sk = SKILL_BY_ID[id], cd = me.cooldowns[i], b = bc.skills[i];
+      if (b.el.dataset.skillId !== id) {
+        b.el.dataset.skillId = id;
+        b.img.src = '/assets/icons/' + id + '.png';
+        b.name.textContent = sk.name;
+        b.last = '';
       }
       const noMp = me.mp < sk.mpCost;
-      el.classList.toggle('no-mp', noMp && cd <= 0);
-      const cdEl = el.querySelector('.cd'), shade = el.querySelector('.shade');
+      // 只在显示内容变化时写 DOM，避免每 100ms 重绘 4 个按钮（conic-gradient 很贵）
+      const key = cd > 0 ? 'cd' + cd.toFixed(1) : (noMp ? 'mp' : 'ok');
+      if (key === b.last) return;
+      b.last = key;
+      b.el.classList.toggle('no-mp', noMp && cd <= 0);
       if (cd > 0) {
-        cdEl.textContent = cd.toFixed(1);
+        b.cd.textContent = cd.toFixed(1);
+        b.cd.style.color = '#fff';
         const frac = Math.min(1, cd / sk.cooldownSec);
-        shade.style.background = `conic-gradient(rgba(2,4,15,.62) ${frac * 360}deg, transparent ${frac * 360}deg)`;
+        b.shade.style.background = `conic-gradient(rgba(2,4,15,.62) ${frac * 360}deg, transparent ${frac * 360}deg)`;
       } else {
-        cdEl.textContent = noMp ? `蓝${sk.mpCost}` : '';
-        cdEl.style.color = noMp ? '#ff8a7a' : '#fff';
-        shade.style.background = 'transparent';
+        b.cd.textContent = noMp ? `蓝${sk.mpCost}` : '';
+        b.cd.style.color = noMp ? '#ff8a7a' : '#fff';
+        b.shade.style.background = 'transparent';
       }
     });
   }
@@ -794,12 +887,22 @@ export class BattleScene extends Phaser.Scene {
     v.spr.play('hero-' + state, true);
   }
   updateAuras(v, p, time) {
-    const kinds = new Set(p.effects.map(e => e.kind));
-    const key = [...kinds].sort().join(',');
+    // 位掩码代替 Set+sort：每帧每玩家零分配
+    let mask = 0;
+    for (const e of p.effects) {
+      if (e.kind === 'defense' && e.value > 0) mask |= 1;
+      else if (e.kind === 'slowPct') mask |= 2;
+      else if (e.kind === 'dot') mask |= 4;
+      else if (e.kind === 'silence') mask |= 8;
+      else if (e.kind === 'speedPct') mask |= 16;
+      else if (e.kind === 'skillDmgPct') mask |= 32;
+    }
+    const kinds = { has: (k) => !!(mask & AURA_BITS[k]) };
+    const key = mask;
     if (key !== v.auraKey) {
       v.auraKey = key;
       v.aura.clear();
-      if (kinds.has('defense') && p.effects.some(e => e.kind === 'defense' && e.value > 0)) {
+      if (kinds.has('defense')) {
         v.aura.lineStyle(3, 0xffd54f, 0.85); v.aura.strokeCircle(22, 30, 46);
       }
       if (kinds.has('slowPct')) { v.aura.lineStyle(3, 0x8be9ff, 0.9); v.aura.strokeEllipse(22, 64, 66, 18); }
@@ -815,7 +918,7 @@ export class BattleScene extends Phaser.Scene {
     }
     // 疾风/闪避残影
     if ((kinds.has('speedPct') || p.dodging) && Math.abs(p.vx) > 120 && time > v.ghostAt) {
-      v.ghostAt = time + (this.quality === 0 ? 160 : 90);
+      v.ghostAt = time + [220, 140, 100][this.quality];
       this.spawnGhost(v, kinds.has('speedPct') ? 0x69f0ae : 0x54f2ff);
     }
     if (kinds.has('dot') && time > (v.dotAt || 0)) {
@@ -824,11 +927,15 @@ export class BattleScene extends Phaser.Scene {
     }
   }
   update(time, delta) {
-    // 帧率自适应质量
-    if (delta > 0) this.fpsEma = this.fpsEma * 0.95 + (1000 / delta) * 0.05;
+    // 帧率自适应质量：掉帧快速降档（700ms 一查），升档需连续 3 次达标防抖动
+    if (delta > 0) this.fpsEma = this.fpsEma * 0.92 + (1000 / delta) * 0.08;
     if (time > this.qualityCheckAt) {
-      this.qualityCheckAt = time + 2000;
-      this.quality = this.fpsEma >= 50 ? 2 : (this.fpsEma >= 34 ? 1 : 0);
+      this.qualityCheckAt = time + 700;
+      if (this.fpsEma < 34 && this.quality > 0) { this.quality--; this.goodChecks = 0; }
+      else if (this.fpsEma < 48 && this.quality > 1) { this.quality = 1; this.goodChecks = 0; }
+      else if (this.fpsEma >= 56 && this.quality < 2) {
+        if (++this.goodChecks >= 3) { this.quality++; this.goodChecks = 0; }
+      } else this.goodChecks = 0;
     }
     // 输入心跳（按住期间持续同步，防丢包卡键）
     if (time - this.lastSentAt > 50 && (this.inputState.move !== 0 || this.inputState.jump || this.inputState.dodge)) this.sendInput(true);
@@ -838,17 +945,29 @@ export class BattleScene extends Phaser.Scene {
       net.call('skill', { slot });
     }
     const latest = net.snapshot; if (!latest) return;
-    // 插值渲染：延迟自适应（约 2.2 个快照间隔，夹在 66~150ms）
-    const delay = Math.max(66, Math.min(150, net.snapIntervalEma * 2.2));
+    // 插值渲染（远程玩家）：延迟约 1.7 个快照间隔，夹在 45~100ms（旧值 66~150 太拖手感）
+    const delay = Math.max(45, Math.min(100, net.snapIntervalEma * 1.7));
     const snap = net.sample(performance.now() - delay) || latest;
-    if (this.bg) {
+    if (this.bg && this.quality > 0) { // 低画质背景静止，省全屏重绘位移
       const cam = this.cameras.main;
       this.bg.x = this.bgW / 2 - (cam.scrollX - 560) * 0.09;
       this.bg.y = this.bgH / 2 - (cam.scrollY - 160) * 0.06;
     }
     for (const p of snap.players) {
       const v = this.playerView(p);
-      v.cont.x = p.x; v.cont.y = p.y;
+      if (p.id === net.playerId) {
+        // 本地角色不吃插值延迟：以最新快照为目标快速平滑跟随（约 28ms 时间常数），
+        // 操作反馈立刻可见；瞬移/复活大位移直接吸附。
+        const lp = latest.players.find(x => x.id === p.id) || p;
+        if (!this.selfPos || Math.abs(lp.x - this.selfPos.x) > 200 || Math.abs(lp.y - this.selfPos.y) > 240) {
+          this.selfPos = { x: lp.x, y: lp.y };
+        } else {
+          const a = 1 - Math.exp(-Math.max(1, delta) / 28);
+          this.selfPos.x += (lp.x - this.selfPos.x) * a;
+          this.selfPos.y += (lp.y - this.selfPos.y) * a;
+        }
+        v.cont.x = this.selfPos.x; v.cont.y = this.selfPos.y;
+      } else { v.cont.x = p.x; v.cont.y = p.y; }
       const moving = Math.abs(p.vx) > 35;
       const attacking = time < v.attackUntil;
       if (!attacking) this.setState(v, !p.onGround ? 'jump' : (moving ? 'run' : 'idle'));
@@ -894,8 +1013,9 @@ export class BattleScene extends Phaser.Scene {
         const cam = this.cameras.main;
         const tx = Phaser.Math.Clamp(v.cont.x + 22 - cam.width / 2, 0, Math.max(0, 2400 - cam.width));
         const ty = Phaser.Math.Clamp(Math.min(620, v.cont.y + 80) - cam.height / 2, 0, Math.max(0, 1100 - cam.height));
-        cam.scrollX += (tx - cam.scrollX) * 0.14;
-        cam.scrollY += (ty - cam.scrollY) * 0.14;
+        const ca = 1 - Math.exp(-Math.max(1, delta) / 90); // 帧率无关的相机跟随
+        cam.scrollX += (tx - cam.scrollX) * ca;
+        cam.scrollY += (ty - cam.scrollY) * ca;
       }
     }
     // 投射物（按技能差异化外观与拖尾）
@@ -920,7 +1040,7 @@ export class BattleScene extends Phaser.Scene {
       c.setScale(1 + Math.sin(time / 55) * 0.13);
       if (pr.skillId === 'ice-shard') c.core.setRotation(dir > 0 ? 0 : Math.PI);
       if (pr.skillId === 'arc-bolt') c.core.rotation += 0.35;
-      const trailGap = this.quality === 0 ? 70 : 34;
+      const trailGap = [90, 60, 44][this.quality];
       if (time - c.lastTrail > trailGap) {
         c.lastTrail = time;
         const colors = fxColors(pr.skillId);
@@ -941,14 +1061,14 @@ export class BattleScene extends Phaser.Scene {
       c.destroy(); this.projViews.delete(id);
     }
     // HUD / 技能按钮低频更新（避免每帧文本重排）
-    if (time - this.hudAt > 200) {
+    if (time - this.hudAt > 250) {
       this.hudAt = time;
       const mm = String(Math.floor(latest.timeLeft / 60)), ss = String(Math.floor(latest.timeLeft % 60)).padStart(2, '0');
       const hudText = `⏱ ${mm}:${ss}   ${latest.players.map(p => `${p.isAI ? '🤖' : ''}${p.name} ❤${p.hp} ⚔${p.kills}`).join('   ')}`;
       if (hudText !== this.hudCache) { this.hudCache = hudText; this.hud.setText(hudText); }
       const me = latest.players.find(p => p.id === net.playerId);
       if (me) {
-        const selfText = `生命 ${me.hp}/${me.maxHp}  法力 ${me.mp}/${me.maxMp}  体力 ${me.stamina}/${me.maxStamina}  防御 ${me.defense}${me.silenced ? '  🔇沉默' : ''}  · ${Math.round(this.fpsEma)}fps`;
+        const selfText = `生命 ${me.hp}/${me.maxHp}  法力 ${me.mp}/${me.maxMp}  体力 ${me.stamina}/${me.maxStamina}  防御 ${me.defense}${me.silenced ? '  🔇沉默' : ''}  · ${Math.round(this.fpsEma / 5) * 5}fps · 画质${['低', '中', '高'][this.quality]}`;
         if (selfText !== this.selfCache) { this.selfCache = selfText; this.selfHud.setText(selfText); }
         // 低血警告：边缘呼吸泛光 + 心跳（节流）
         const low = me.alive && me.hp / me.maxHp < 0.3;
@@ -959,7 +1079,7 @@ export class BattleScene extends Phaser.Scene {
         if (low && time > this.heartbeatAt) { this.heartbeatAt = time + 1150; audio.sfx('heartbeat'); }
       }
     }
-    if (time - this.btnAt > 100) {
+    if (time - this.btnAt > 120) {
       this.btnAt = time;
       const me = latest.players.find(p => p.id === net.playerId);
       if (me) this.updateSkillButtons(me);

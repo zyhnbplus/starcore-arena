@@ -31,7 +31,7 @@ const muteBtn = document.getElementById('mute-btn');
 function updateMuteBtn() { muteBtn.textContent = audio.muted ? '🔇 静音' : '🔊 音效'; }
 muteBtn.addEventListener('click', () => { audio.unlock(); audio.toggleMute(); updateMuteBtn(); if (!audio.muted) audio.sfx('click'); });
 updateMuteBtn();
-const unlockAudio = () => audio.unlock();
+const unlockAudio = () => { if (!audio.unlocked) audio.unlock(); };
 document.addEventListener('pointerdown', unlockAudio, { passive: true });
 document.addEventListener('keydown', unlockAudio);
 document.addEventListener('click', (e) => {

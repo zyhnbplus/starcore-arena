@@ -41,8 +41,8 @@ const THROTTLE_MS = {
 // 重要提示音不受全局限流影响（仍受同名限流，避免重复触发）：
 // 流程提示、倒计时、低血量心跳、操作被拒都应穿透战斗音效被听见。
 const IMPORTANT = new Set(['ready', 'countdown', 'start', 'victory', 'defeat', 'kill', 'heartbeat', 'denied']);
-const MAX_SFX_PER_100MS = 16;
-const MAX_VOICES = 40;
+const MAX_SFX_PER_100MS = 8;   // 限制同时发声，避免弱机音频线程抢占
+const MAX_VOICES = 18;
 
 export const SFX_NAMES = Object.freeze([
   'swing', 'hit', 'hitHeavy', 'jump', 'doubleJump', 'land', 'dodge', 'skill',
@@ -119,6 +119,8 @@ class AudioEngine {
   // 首次用户手势时调用：懒创建 AudioContext 并恢复。成功返回 true，
   // 环境不支持/被拦截返回 false 且不抛错。可重复调用（幂等，顺带尝试恢复被挂起的上下文）。
   unlock() {
+    // 已解锁且在播：快速返回（战斗中每次 pointerdown 都会调用，避免重复调度开销）
+    if (this._ctx && this._ctx.state === 'running' && (!this._bgmMode || this._muted || this._bgmTimer)) return true;
     try {
       if (!this._ctx) {
         const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
@@ -577,7 +579,7 @@ class AudioEngine {
     this._bgmNextTime = this._ctx.currentTime + 0.06;
     const tick = () => this._scheduleBgmAhead();
     tick();
-    this._bgmTimer = setInterval(tick, 40);
+    this._bgmTimer = setInterval(tick, 90); // lookahead 调度：90ms 醒一次排 280ms 的音，主线程更省
     this._bgmTimer?.unref?.(); // Node 测试环境里不拖住进程退出
   }
 
@@ -597,7 +599,7 @@ class AudioEngine {
         this._bgmNextTime = this._ctx.currentTime + 0.06;
       }
       let guard = 0;
-      while (this._bgmNextTime < this._ctx.currentTime + 0.14 && guard++ < 64) {
+      while (this._bgmNextTime < this._ctx.currentTime + 0.28 && guard++ < 64) {
         if (this._bgmMode === 'lobby') this._lobbyStep(this._bgmStep, this._bgmNextTime);
         else this._battleStep(this._bgmStep, this._bgmNextTime);
         this._bgmStep = (this._bgmStep + 1) % 32; // 4 小节循环
@@ -651,7 +653,7 @@ class AudioEngine {
       this._bgmNoise(when, { dur: 0.11, gain: 0.07, filterType: 'bandpass', freq: 1900, q: 0.8 });
       this._bgmTone(when, { type: 'triangle', freq: 190, freqEnd: 130, dur: 0.07, gain: 0.045 });
     }
-    if (inBar % 2 === 1) { // 踩镲（小节末稍长）
+    if (inBar % 2 === 1 && bar % 2 === 0) { // 踩镲（隔小节，减少声部）
       this._bgmNoise(when, { dur: inBar === 7 ? 0.14 : 0.045, gain: 0.022,
         filterType: 'highpass', freq: 7200 });
     }
@@ -661,7 +663,7 @@ class AudioEngine {
     if (offset >= 0) {
       this._bgmTone(when, { type: 'sawtooth', freq: mtof(root + offset), dur: 0.17,
         gain: 0.065, attack: 0.006, filterType: 'lowpass', filterFreq: 720, q: 1.1 });
-      this._bgmTone(when, { type: 'sine', freq: mtof(root + offset - 12), dur: 0.17, gain: 0.04 });
+      if (inBar % 4 === 0) this._bgmTone(when, { type: 'sine', freq: mtof(root + offset - 12), dur: 0.17, gain: 0.04 });
     }
     // 主音点缀（小调五声音阶，稀疏不抢戏）
     const lead = { 0: 69, 3: 72, 6: 76, 11: 74, 14: 72, 16: 69, 19: 67, 22: 72, 27: 76, 30: 79 };

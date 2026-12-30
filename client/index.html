@@ -114,7 +114,6 @@
     color: #eaf6ff; font-weight: 800; text-align: center; overflow: hidden;
     display: flex; align-items: center; justify-content: center; flex-direction: column;
     -webkit-user-select: none; user-select: none; cursor: pointer; padding: 0;
-    box-shadow: 0 4px 16px rgba(0,0,0,.45);
   }
   .tbtn.pressed { background: rgba(29,80,180,.85); transform: scale(.93); border-color: #fff; }
   .tbtn.denied { border-color: #ffd54f !important; animation: btn-shake .3s; }
@@ -128,7 +127,7 @@
     color: #fff; text-shadow: 0 1px 4px #000, 0 0 6px #000; pointer-events: none;
   }
   .tbtn.no-mp { border-color: rgba(255,107,94,.95); }
-  .tbtn.no-mp img { filter: grayscale(.5) brightness(.55) sepia(.6) hue-rotate(-35deg); }
+  .tbtn.no-mp img { opacity: .45; } /* 不用 filter，避免每帧重绘图标 */
   #btn-attack { width: 92px; height: 92px; border-color: rgba(255,179,71,.95); border-width: 3.5px;
     background: radial-gradient(circle at 35% 30%, rgba(255,179,71,.75), rgba(120,52,4,.72) 72%); }
   #btn-attack .sk-name { font-size: 13px; }

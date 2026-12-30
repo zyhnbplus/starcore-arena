@@ -49,19 +49,18 @@ export const net = {
     const a = buf[i - 1], b = buf[i];
     const f = (renderTime - a.t) / Math.max(1, b.t - a.t);
     const lerp = (u, v) => u + (v - u) * f;
-    const bPlayers = new Map(b.snap.players.map(p => [p.id, p]));
+    // 人数<=4、投射物很少：线性查找比每帧建 Map 更省；只返回渲染需要的字段
     const players = a.snap.players.map(pa => {
-      const pb = bPlayers.get(pa.id);
+      const pb = b.snap.players.find(p => p.id === pa.id);
       if (!pb) return pa;
       // 瞬移类技能位移过大时不插值，避免滑行穿墙
       if (Math.abs(pb.x - pa.x) > 180 || Math.abs(pb.y - pa.y) > 220) return pb;
       return { ...pb, x: lerp(pa.x, pb.x), y: lerp(pa.y, pb.y) };
     });
-    const bProj = new Map(b.snap.projectiles.map(p => [p.id, p]));
     const projectiles = a.snap.projectiles.map(pa => {
-      const pb = bProj.get(pa.id);
+      const pb = b.snap.projectiles.find(p => p.id === pa.id);
       return pb ? { ...pb, x: lerp(pa.x, pb.x), y: lerp(pa.y, pb.y) } : pa;
     });
-    return { ...b.snap, players, projectiles };
+    return { players, projectiles };
   },
 };
