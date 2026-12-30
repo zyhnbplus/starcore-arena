@@ -46,6 +46,7 @@ io.on('connection', (socket) => {
   socket.on('restart', (_payload, ack) => { const r = roomOf()?.restart(socket.id) || { ok: false, error: '不在房间' }; ack?.(r); });
   socket.on('input', (input) => roomOf()?.handleInput(socket.id, input));
   socket.on('skill', ({ slot } = {}, ack) => { const r = roomOf()?.handleSkill(socket.id, slot) || { ok: false }; ack?.(r); });
+  socket.on('basicAttack', (_payload, ack) => { const r = roomOf()?.handleBasic(socket.id) || { ok: false }; ack?.(r); });
   socket.on('disconnect', () => roomOf()?.disconnect(socket.id));
 });
 

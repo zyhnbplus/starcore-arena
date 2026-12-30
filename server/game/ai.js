@@ -19,6 +19,7 @@ export function createBrain(difficulty = 'normal') {
     input: { move: 0, jump: false, dodge: false },
     nextThinkAt: rand(0.2, 0.6),   // 开局反应延迟
     nextSkillAt: rand(0.8, 1.6),   // 开局不立刻放技能
+    nextBasicAt: rand(0.5, 1.0),   // 普攻连段节奏
     strafeDir: 0, strafeUntil: 0,
     openedWithBuff: false,
     jumpHoldUntil: 0, pendingJumpAt: 0, // 跳跃需按住才跳得高；二段跳需先松开再按
@@ -181,8 +182,9 @@ function think(match, p, brain) {
 }
 
 // 每 tick 调用：为每个 AI 生成输入写入 inputs，并按反应节奏尝试放技能。
-// castFn(id, slot) 必须是与真人相同的 castSkill 校验路径。
-export function updateBots(match, brains, inputs, castFn) {
+// castFn(id, slot) 必须是与真人相同的 castSkill 校验路径；
+// basicFn(id) 是与真人相同的 basicAttack 普攻路径（贴身连段输出）。
+export function updateBots(match, brains, inputs, castFn, basicFn) {
   if (!match || match.finished) return;
   const now = match.elapsed;
   for (const [id, brain] of brains) {
@@ -218,6 +220,18 @@ export function updateBots(match, brains, inputs, castFn) {
       }
     }
     inputs.set(id, { ...brain.input });
+
+    // 普攻连段：贴身且面对目标时按连段节奏挥砍（难度越高越勤、越少犹豫）
+    if (basicFn && target && now >= brain.nextBasicAt) {
+      const dx = cx(target) - cx(p), dy = cy(target) - cy(p);
+      const inRange = Math.abs(dx) < 128 && Math.abs(dy) < 86 && (Math.sign(dx) === p.facing || Math.abs(dx) < 34);
+      if (inRange && Math.random() < 0.35 + brain.cfg.skillChance * 0.6) {
+        basicFn(id);
+        brain.nextBasicAt = now + rand(0.34, 0.34 + (1 - brain.cfg.skillChance) * 0.55);
+      } else {
+        brain.nextBasicAt = now + rand(0.18, 0.4);
+      }
+    }
 
     if (now >= brain.nextSkillAt && target) {
       const cands = skillCandidates(match, p, target, brain);

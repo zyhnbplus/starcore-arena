@@ -33,6 +33,15 @@
     box-shadow: 0 4px 14px rgba(0,0,0,.4); touch-action: manipulation; cursor: pointer;
   }
   #fullscreen-btn:active { background: rgba(29,58,138,.9); transform: scale(.96); }
+  #mute-btn {
+    position: fixed; z-index: 60;
+    top: calc(env(safe-area-inset-top, 0px) + 8px);
+    right: calc(env(safe-area-inset-right, 0px) + 104px);
+    background: rgba(13,27,77,.72); color: #bffcff; border: 1.5px solid rgba(84,242,255,.7);
+    border-radius: 999px; padding: 8px 12px; font-size: 14px; font-weight: 700;
+    box-shadow: 0 4px 14px rgba(0,0,0,.4); touch-action: manipulation; cursor: pointer;
+  }
+  #mute-btn:active { background: rgba(29,58,138,.9); transform: scale(.96); }
 
   /* ===== 大厅 ===== */
   #lobby {
@@ -120,8 +129,11 @@
   }
   .tbtn.no-mp { border-color: rgba(255,107,94,.95); }
   .tbtn.no-mp img { filter: grayscale(.5) brightness(.55) sepia(.6) hue-rotate(-35deg); }
-  #btn-attack { width: 92px; height: 92px; border-color: rgba(255,179,71,.95); border-width: 3.5px; }
+  #btn-attack { width: 92px; height: 92px; border-color: rgba(255,179,71,.95); border-width: 3.5px;
+    background: radial-gradient(circle at 35% 30%, rgba(255,179,71,.75), rgba(120,52,4,.72) 72%); }
   #btn-attack .sk-name { font-size: 13px; }
+  #btn-attack .combo { position: absolute; left: 0; right: 0; top: 13px; font-size: 13px; letter-spacing: 3px;
+    color: #ffe9b0; text-shadow: 0 1px 4px #000; pointer-events: none; }
   .btn-skill { width: 66px; height: 66px; }
   #btn-jump { width: 80px; height: 80px; border-color: rgba(255,179,71,.9); font-size: 17px; background: rgba(90,52,8,.55); }
   #btn-dodge { width: 66px; height: 66px; font-size: 15px; }
@@ -134,16 +146,38 @@
   }
   #hurt-vignette { position: fixed; inset: 0; z-index: 39; pointer-events: none; opacity: 0;
     background: radial-gradient(ellipse at center, transparent 55%, rgba(255,40,30,.55) 100%); }
+  /* 低血警告：边缘红色呼吸泛光 */
+  #lowhp-vignette { position: fixed; inset: 0; z-index: 38; pointer-events: none; opacity: 0; transition: opacity .4s;
+    background: radial-gradient(ellipse at center, transparent 52%, rgba(220,20,20,.62) 100%); }
+  #lowhp-vignette.on { opacity: 1; animation: lowhp-breathe 1.15s ease-in-out infinite; }
+  @keyframes lowhp-breathe { 0%,100% { opacity: .45; } 50% { opacity: 1; } }
+  /* 结算面板 */
+  #result-panel { position: fixed; inset: 0; z-index: 55; display: none; align-items: center; justify-content: center;
+    background: rgba(4,6,24,.45); pointer-events: none; padding: 16px; }
+  #result-panel.on { display: flex; }
+  #result-card { pointer-events: auto; text-align: center; max-width: 92vw;
+    background: rgba(10,18,54,.88); border: 1.5px solid rgba(255,213,79,.65); border-radius: 18px;
+    padding: 20px 28px; box-shadow: 0 12px 44px rgba(0,0,0,.6); }
+  #result-title { font-size: 34px; font-weight: 900; color: #ffd54f; text-shadow: 0 0 22px rgba(255,179,71,.75); margin-bottom: 6px; }
+  #result-lines { font-size: 16px; line-height: 1.65; color: #eaf6ff; margin-bottom: 14px; }
+  #result-again { font-size: 19px; padding: 14px 42px; border-radius: 999px; }
 </style>
 </head>
 <body>
 <div id="rotate">请横屏游玩《星核平台乱斗》📱↔️</div>
 <div id="game"></div>
 <div id="hurt-vignette"></div>
+<div id="lowhp-vignette"></div>
+<div id="result-panel"><div id="result-card">
+  <div id="result-title">🏆 胜利</div>
+  <div id="result-lines"></div>
+  <button id="result-again" type="button">🔁 再来一局</button>
+</div></div>
 <div id="touch-controls">
   <div id="joy-zone"><div id="joy-base"><div id="joy-knob"></div></div></div>
   <div id="btn-cluster">
     <div class="btn-row">
+      <button class="tbtn btn-skill" id="btn-skill-0" aria-label="技能1"><img alt=""><div class="shade"></div><div class="cd"></div><div class="sk-name"></div></button>
       <button class="tbtn btn-skill" id="btn-skill-1" aria-label="技能2"><img alt=""><div class="shade"></div><div class="cd"></div><div class="sk-name"></div></button>
       <button class="tbtn btn-skill" id="btn-skill-2" aria-label="技能3"><img alt=""><div class="shade"></div><div class="cd"></div><div class="sk-name"></div></button>
       <button class="tbtn btn-skill" id="btn-skill-3" aria-label="技能4"><img alt=""><div class="shade"></div><div class="cd"></div><div class="sk-name"></div></button>
@@ -151,10 +185,11 @@
     <div class="btn-row">
       <button class="tbtn" id="btn-dodge" aria-label="闪避"><span class="lbl" style="font-size:15px">闪避</span></button>
       <button class="tbtn" id="btn-jump" aria-label="跳跃"><span class="lbl" style="font-size:17px">跳跃</span></button>
-      <button class="tbtn" id="btn-attack" aria-label="攻击（技能1）"><img alt=""><div class="shade"></div><div class="cd"></div><div class="sk-name">攻击</div></button>
+      <button class="tbtn" id="btn-attack" aria-label="普攻连段"><div class="combo">○○○</div><span class="lbl" style="font-size:30px">⚔️</span><div class="sk-name">普攻</div></button>
     </div>
   </div>
 </div>
+<button id="mute-btn" type="button" aria-label="静音开关">🔊 音效</button>
 <button id="fullscreen-btn" type="button">⛶ 全屏</button>
 <div id="lobby"></div>
 <div id="safe-probe"></div>

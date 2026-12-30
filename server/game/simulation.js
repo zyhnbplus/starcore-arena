@@ -107,6 +107,7 @@ export function createMatch(roomPlayers, seed, winMode = 'default') {
       kills: 0, damageDealt: 0, dodgeUntil: 0, dodgeCdUntil: 0, prevInput: {},
       lastGroundedAt: -9, jumpBufferUntil: -9, jumpCutDone: true, wasOnGround: true,
       airJumpsLeft: 1, jumpDeniedNotified: false, // 二段跳：空中可再跳一次，落地重置
+      basicCombo: 0, basicCdUntil: -9, basicComboUntil: -9, // 普攻连段状态
       loadout: rp.loadout,
     };
   });
@@ -126,12 +127,14 @@ function currentSpeed(p) {
 }
 function isSilenced(p) { return p.effects.some(e => e.kind === 'silence'); }
 
-function dealDamage(match, attacker, target, raw, source) {
+function dealDamage(match, attacker, target, raw, source, extra = {}) {
   if (!target.alive) return 0;
   const dmg = damageAfterDefense(raw, currentDefense(target));
   target.hp -= dmg;
   if (attacker) attacker.damageDealt += dmg;
-  match.events.push({ type: 'damage', targetId: target.id, attackerId: attacker?.id || null, amount: dmg, source, x: target.x, y: target.y });
+  // dir：伤害来源方向（攻击者在目标哪一侧），客户端做方向性火花/击退动画
+  const dir = attacker ? (Math.sign((target.x) - (attacker.x)) || attacker.facing || 1) : 0;
+  match.events.push({ type: 'damage', targetId: target.id, attackerId: attacker?.id || null, amount: dmg, source, x: target.x, y: target.y, dir, ...extra });
   if (target.hp <= 0) eliminate(match, target, attacker, 'hp');
   return dmg;
 }
@@ -218,6 +221,35 @@ export function castSkill(match, playerId, slot) {
     });
   }
   return { ok: true, skillId: skill.id };
+}
+
+// 普攻三段连斩：无消耗，服务端权威前方矩形判定；移动中/空中均可释放，
+// 沉默只封技能不封普攻。连段窗口内再按接下一段，超时或打完三段后从第一段重来。
+export function basicAttack(match, playerId) {
+  const p = match.players.find(x => x.id === playerId);
+  if (!p || !p.alive || match.finished) return { ok: false, error: '不可用' };
+  const B = CONFIG.basicAttack, now = match.elapsed;
+  if (now < p.basicCdUntil) return { ok: false, error: '冷却中' };
+  const stage = (now <= p.basicComboUntil && p.basicCombo >= 1 && p.basicCombo < 3) ? p.basicCombo + 1 : 1;
+  p.basicCombo = stage;
+  p.basicComboUntil = now + B.comboWindowMs / 1000;
+  p.basicCdUntil = now + (stage === 3 ? B.finisherCooldownMs : B.cooldownMs) / 1000;
+  const cx = p.x + CONFIG.player.w / 2, cy = p.y + CONFIG.player.h / 2;
+  const raw = B.damages[stage - 1] * (1 + p.basicDmgPct / 100); // 装备普攻修正生效
+  let hits = 0;
+  for (const t of match.players) {
+    if (!t.alive || t.id === p.id) continue;
+    if (!rectHit(t, cx + p.facing * B.rangeW / 2, cy, B.rangeW, B.rangeH)) continue;
+    hits++;
+    dealDamage(match, p, t, raw, 'basic', { stage });
+    if (stage === 3 && t.alive) { // 第三段小击退
+      t.vx += p.facing * B.finisherKnockback;
+      t.vy = Math.min(t.vy, -230);
+      t.onGround = false;
+    }
+  }
+  match.events.push({ type: 'basicAttack', playerId: p.id, stage, hits, x: cx, y: cy, facing: p.facing });
+  return { ok: true, stage, hits };
 }
 
 function collides(match, x, y) {
@@ -393,6 +425,8 @@ export function snapshot(match) {
       effects: p.effects.map(e => ({ kind: e.kind, value: e.value, remain: Math.round((e.until - match.elapsed) * 10) / 10 })),
       kills: p.kills, damageDealt: Math.round(p.damageDealt),
       silenced: isSilenced(p), dodging: match.elapsed < p.dodgeUntil, airJumpsLeft: p.airJumpsLeft,
+      basicCombo: match.elapsed <= p.basicComboUntil ? p.basicCombo : 0,
+      basicCd: Math.round(Math.max(0, p.basicCdUntil - match.elapsed) * 100) / 100,
     })),
     projectiles: match.projectiles.map(pr => ({ id: pr.id, skillId: pr.skillId, x: Math.round(pr.x), y: Math.round(pr.y), r: pr.r })),
   };

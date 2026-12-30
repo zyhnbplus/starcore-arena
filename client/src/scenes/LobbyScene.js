@@ -1,5 +1,6 @@
 // 大厅：DOM 覆盖层（创建/加入房间、选装备、选4技能、准备、开始、结算重开）
 import { net } from '../net.js';
+import { audio } from '../audio.js';
 import { EQUIPMENT, SLOTS, DEFAULT_LOADOUT } from '/shared/data/equipment.js';
 import { SKILLS, TYPE_NAMES, DEFAULT_SKILLS } from '/shared/data/skills.js';
 import { CONFIG } from '/shared/data/config.js';
@@ -12,6 +13,7 @@ export class LobbyScene extends Phaser.Scene {
     for (const sk of SKILLS) this.load.image('icon-' + sk.id, '/assets/icons/' + sk.id + '.png');
   }
   create() {
+    audio.setBgm('lobby');
     this.el = document.getElementById('lobby');
     this.el.classList.remove('hidden');
     this.loadout = { ...DEFAULT_LOADOUT };
@@ -41,7 +43,7 @@ export class LobbyScene extends Phaser.Scene {
         <button id="join" class="ghost">加入房间</button></div>
         <div id="msg"></div>
       </div>
-      <div class="card" style="font-size:13px;color:#aebcf2">📱 手机点右上角「⛶ 全屏」体验最佳（横屏、无浏览器栏遮挡）。操作：左下摇杆移动（推得越远跑得越快），右下大圆为攻击（技能1），旁边跳跃/闪避，上排技能2-4，可多指同时按；桌面 A/D 移动、空格跳、Shift 闪避、J/K/L/U 技能。空中再按一次跳跃=二段跳，平台长按一段跳就能上去。初始属性人人一致，装备含正负词条。</div>`;
+      <div class="card" style="font-size:13px;color:#aebcf2">📱 手机点右上角「⛶ 全屏」体验最佳（横屏、无浏览器栏遮挡）。操作：左下摇杆移动（推得越远跑得越快），右下大圆 ⚔️ 普攻三段连斩（无消耗），旁边跳跃/闪避，上排技能1-4，可多指同时按；桌面 A/D 移动、空格跳、Shift 闪避、J 普攻、U/I/O/P 技能。空中再按一次跳跃=二段跳，平台长按一段跳就能上去。初始属性人人一致，装备含正负词条。</div>`;
     const name = () => this.el.querySelector('#name').value.trim() || '玩家';
     const msg = (t) => { this.el.querySelector('#msg').textContent = t; };
     this.el.querySelector('#create').onclick = async () => {
@@ -94,9 +96,10 @@ export class LobbyScene extends Phaser.Scene {
       ${resultHtml}
       <div class="card"><b>🎒 选择装备（每槽1件）</b>${equipHtml}</div>
       <div class="card"><b>🃏 选择技能卡（已选 ${this.skills.length}/4）</b><div class="grid" style="margin-top:8px">${skillHtml}</div></div>`;
-    this.el.querySelector('#ready').onclick = () => { this.syncLoadout(); net.send('ready', { ready: !me?.ready }); };
+    this.el.querySelector('#ready').onclick = () => { audio.sfx('ready'); this.syncLoadout(); net.send('ready', { ready: !me?.ready }); };
     const startBtn = this.el.querySelector('#start');
     if (startBtn) startBtn.onclick = async () => {
+      audio.sfx('countdown');
       this.syncLoadout();
       const r = await net.call('start');
       if (!r.ok) this.el.querySelector('#msg').textContent = r.error;

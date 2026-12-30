@@ -2,6 +2,7 @@
 // 只发送输入与技能请求，服务器权威不变。
 import { net } from '../net.js';
 import { viewport } from '../viewport.js';
+import { audio } from '../audio.js';
 import { SKILLS, SKILL_BY_ID } from '/shared/data/skills.js';
 
 const SEAT_TINTS = [0xffffff, 0xffc0ae, 0xbdf5c9, 0xdcc2ff];
@@ -53,6 +54,10 @@ export class BattleScene extends Phaser.Scene {
     this.lastSentAt = 0; this.ended = false; this.castBuffer = null;
     this.fpsEma = 60; this.quality = 2; this.qualityCheckAt = 0; // 2高 1中 0低
     this.hudAt = 0; this.btnAt = 0; this.hudCache = ''; this.selfCache = '';
+    this.killStreaks = new Map(); // playerId -> {count, at} 连杀播报
+    this.comboCount = 0; this.comboUntil = 0; // 自己连续命中连击
+    this.lowHpOn = false; this.heartbeatAt = 0; this.slowTimer = null;
+    audio.setBgm('battle'); audio.sfx('start');
     const map = net.map;
     this.cameras.main.setBounds(0, 0, map.width, map.height + 200);
     this.cameras.main.setBackgroundColor('#0a0f2e');
@@ -69,6 +74,13 @@ export class BattleScene extends Phaser.Scene {
     const hudStyle = { fontSize: '17px', color: '#eaf6ff', backgroundColor: 'rgba(8,14,44,.62)', padding: { x: 10, y: 6 } };
     this.hud = this.add.text(14, 10, '', hudStyle).setScrollFactor(0).setDepth(50);
     this.selfHud = this.add.text(14, 48, '', { ...hudStyle, fontSize: '14px', color: '#bfe9ff' }).setScrollFactor(0).setDepth(50);
+    // 击杀播报大字 + 连击计数
+    this.banner = this.add.text(0, 0, '', { fontSize: '46px', color: '#ffd54f', fontStyle: 'bold', stroke: '#3a1500', strokeThickness: 7, align: 'center' })
+      .setOrigin(0.5).setScrollFactor(0).setDepth(96).setAlpha(0);
+    this.bannerSub = this.add.text(0, 0, '', { fontSize: '19px', color: '#eaf6ff', fontStyle: 'bold', stroke: '#05081f', strokeThickness: 4, align: 'center' })
+      .setOrigin(0.5).setScrollFactor(0).setDepth(96).setAlpha(0);
+    this.comboText = this.add.text(0, 0, '', { fontSize: '27px', color: '#7ce7ff', fontStyle: 'bold', stroke: '#04263a', strokeThickness: 5 })
+      .setOrigin(0.5).setScrollFactor(0).setDepth(95).setAlpha(0);
     this.setupKeyboard();
     this.bindTouchControls();
     document.getElementById('touch-controls').classList.add('on');
@@ -84,6 +96,11 @@ export class BattleScene extends Phaser.Scene {
   }
   cleanup() {
     document.getElementById('touch-controls').classList.remove('on');
+    document.getElementById('lowhp-vignette')?.classList.remove('on');
+    document.getElementById('result-panel')?.classList.remove('on');
+    clearTimeout(this.slowTimer);
+    if (this.tweens) this.tweens.timeScale = 1;
+    if (this.anims) this.anims.globalTimeScale = 1;
     viewport.listeners = viewport.listeners.filter(f => f !== this._onViewport);
     (this._offs || []).forEach(off => off());
     clearTimeout(this.jumpReleaseTimer); clearTimeout(this.dodgeReleaseTimer);
@@ -92,12 +109,64 @@ export class BattleScene extends Phaser.Scene {
   onMatchEnd(r) {
     if (this.ended) return; this.ended = true;
     document.getElementById('touch-controls').classList.remove('on');
+    document.getElementById('lowhp-vignette')?.classList.remove('on');
     const winner = r.players.find(p => p.id === r.winnerId);
-    this.add.text(this.scale.width / 2, this.scale.height / 2 - 40,
-      `🏆 ${winner ? (winner.isAI ? '🤖 ' : '') + winner.name : '无人'} 获胜！\n${r.players.map(p => `${p.isAI ? '🤖 ' : ''}${p.name} 击杀${p.kills} 伤害${p.damageDealt}`).join('\n')}\n3秒后回大厅…`,
-      { fontSize: '24px', color: '#ffd54f', align: 'center', backgroundColor: 'rgba(8,14,44,.78)', padding: { x: 18, y: 14 } })
-      .setOrigin(0.5).setScrollFactor(0).setDepth(99);
-    this.time.delayedCall(3000, () => { this.scene.start('Lobby'); });
+    const iWon = r.winnerId === net.playerId;
+    audio.setBgm(null);
+    audio.sfx(iWon ? 'victory' : 'defeat');
+    // MVP：击杀优先、伤害次之（与结算排序一致取第一，但标注口径）
+    const mvp = [...r.players].sort((a, b) => b.kills - a.kills || b.damageDealt - a.damageDealt)[0];
+    const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const panel = document.getElementById('result-panel');
+    document.getElementById('result-title').textContent =
+      `🏆 ${winner ? (winner.isAI ? '🤖 ' : '') + winner.name : '无人'} 获胜！`;
+    document.getElementById('result-lines').innerHTML = r.players.map(p =>
+      `${p.isAI ? '🤖 ' : ''}${esc(p.name)}　击杀 ${p.kills} · 伤害 ${p.damageDealt} · 生命 ${p.hp}` +
+      `${mvp && p.id === mvp.id ? '　<span style="color:#ffd54f;font-weight:900">⭐ MVP</span>' : ''}`).join('<br>');
+    const again = document.getElementById('result-again');
+    const isHost = net.lobby?.hostId === net.playerId;
+    again.textContent = isHost ? '🔁 再来一局' : '🏠 回大厅';
+    panel.classList.add('on');
+    // 胜者星光粒子
+    const wv = winner && this.views.get(winner.id);
+    const sx = wv ? wv.cont.x + 22 : this.cameras.main.scrollX + this.scale.width / 2;
+    const sy = wv ? wv.cont.y : this.cameras.main.scrollY + this.scale.height / 2;
+    for (let i = 0; i < 4; i++) this.time.delayedCall(i * 220, () => this.burst(sx + (Math.random() - 0.5) * 160, sy + (Math.random() - 0.5) * 90, 'gold', 26));
+    let gone = false;
+    const leave = async () => {
+      if (gone) return; gone = true;
+      panel.classList.remove('on');
+      if (isHost) await net.call('restart'); // 房主重开回大厅（AI 保留重新配装）
+      audio.setBgm('lobby');
+      this.scene.start('Lobby');
+    };
+    again.onclick = () => { audio.sfx('click'); leave(); };
+    this.time.delayedCall(12000, leave); // 兜底自动回大厅
+  }
+  showBanner(main, sub, color = '#ffd54f') {
+    const W = this.scale.width, H = this.scale.height;
+    this.banner.setText(main).setColor(color).setPosition(W / 2, H * 0.3);
+    this.bannerSub.setText(sub || '').setPosition(W / 2, H * 0.3 + 44);
+    this.tweens.killTweensOf([this.banner, this.bannerSub]);
+    this.banner.setScale(2.1).setAlpha(0);
+    this.bannerSub.setAlpha(0);
+    this.tweens.add({ targets: this.banner, scale: 1, alpha: 1, duration: 240, ease: 'Back.easeOut' });
+    this.tweens.add({ targets: this.bannerSub, alpha: 1, duration: 240, delay: 90 });
+    this.tweens.add({ targets: [this.banner, this.bannerSub], alpha: 0, duration: 420, delay: 1650 });
+  }
+  slowMo() {
+    // 击杀慢动作：仅表现层（补间/动画），不影响服务器权威与输入发送
+    this.tweens.timeScale = 0.32;
+    this.anims.globalTimeScale = 0.32;
+    clearTimeout(this.slowTimer);
+    this.slowTimer = setTimeout(() => {
+      if (this.tweens) this.tweens.timeScale = 1;
+      if (this.anims) this.anims.globalTimeScale = 1;
+    }, 620);
+  }
+  playerName(id) {
+    const p = net.snapshot?.players.find(x => x.id === id);
+    return p ? (p.isAI ? '🤖 ' : '') + p.name : '???';
   }
   layout() {
     const W = this.scale.width, H = this.scale.height, safe = viewport.safe;
@@ -107,6 +176,8 @@ export class BattleScene extends Phaser.Scene {
       this.bg.x = W / 2; this.bg.y = H / 2;
     }
     if (this.hud) { this.hud.setPosition(safe.left + 10, safe.top + 8); this.selfHud.setPosition(safe.left + 10, safe.top + 46); }
+    if (this.banner) { this.banner.setPosition(W / 2, H * 0.3); this.bannerSub.setPosition(W / 2, H * 0.3 + 44); }
+    if (this.comboText) this.comboText.setPosition(W - safe.right - 150, H * 0.42);
     // 摇杆默认位置（安全区内）
     const base = document.getElementById('joy-base');
     if (base && !this.joyActive) {
@@ -237,26 +308,60 @@ export class BattleScene extends Phaser.Scene {
   onEvent(e) {
     const cx = (v) => v.cont.x + 22, cy = (v) => v.cont.y + 32;
     if (e.type === 'damage') {
-      const t = this.add.text(e.x + 22, e.y - 52, `-${e.amount}`, { fontSize: '22px', color: '#ff6b5e', fontStyle: 'bold', stroke: '#2a0505', strokeThickness: 4 }).setOrigin(0.5).setDepth(60);
-      this.tweens.add({ targets: t, y: e.y - 104, alpha: 0, duration: 820, onComplete: () => t.destroy() });
-      this.burst(e.x + 22, e.y + 26, this.paletteFor(e.source), 13);
+      // 伤害数字分级：大伤害金色大字（暴击感）
+      const amt = e.amount;
+      const tier = amt >= 28 ? { size: 36, color: '#ffd54f', label: `💥-${amt}` }
+        : amt >= 18 ? { size: 29, color: '#ffb347', label: `-${amt}` }
+        : amt >= 10 ? { size: 24, color: '#ff8a5e', label: `-${amt}` }
+        : { size: 19, color: '#ff6b5e', label: `-${amt}` };
+      const t = this.add.text(e.x + 22, e.y - 52, tier.label, { fontSize: tier.size + 'px', color: tier.color, fontStyle: 'bold', stroke: '#2a0505', strokeThickness: 4 }).setOrigin(0.5).setDepth(60);
+      t.setScale(1.35);
+      this.tweens.add({ targets: t, scale: 1, duration: 140, ease: 'Back.easeOut' });
+      this.tweens.add({ targets: t, y: e.y - 108, alpha: 0, duration: 850, onComplete: () => t.destroy() });
+      this.burst(e.x + 22, e.y + 26, this.paletteFor(e.source), amt >= 18 ? 20 : 13);
+      // 方向性火花：沿击退方向飞溅
+      const dir = e.dir || 1;
+      for (let i = 0; i < 5; i++) {
+        this.spawnTrail(e.x + 22 + dir * (14 + i * 17), e.y + 18 + (Math.random() - 0.5) * 34,
+          6 - i * 0.7, fxColors(e.source)[0], 240);
+      }
       const v = this.views.get(e.targetId);
-      if (v) v.hurtUntil = this.time.now + 150;
-      // 命中反馈：自己打中轻震屏+顿感，自己受伤红闪
+      if (v) { v.hurtUntil = this.time.now + 150; v.hurtDir = dir; v.hurtAt = this.time.now; }
+      // 命中反馈：自己打中轻震屏+顿感+连击计数，自己受伤红闪
       if (e.attackerId === net.playerId && e.targetId !== net.playerId) {
-        this.cameras.main.shake(70, 0.0028);
+        audio.sfx(amt >= 18 ? 'hitHeavy' : 'hit');
+        this.cameras.main.shake(amt >= 18 ? 110 : 70, amt >= 18 ? 0.004 : 0.0028);
         const av = this.views.get(e.attackerId);
         if (av) av.punchUntil = this.time.now + 120;
+        const nowMs = performance.now();
+        this.comboCount = nowMs <= this.comboUntil ? this.comboCount + 1 : 1;
+        this.comboUntil = nowMs + 2500;
+        if (this.comboCount >= 2) {
+          this.comboText.setText(`🔥 ${this.comboCount} 连击`);
+          this.tweens.killTweensOf(this.comboText);
+          this.comboText.setAlpha(1).setScale(1.3);
+          this.tweens.add({ targets: this.comboText, scale: 1, duration: 150, ease: 'Back.easeOut' });
+          this.tweens.add({ targets: this.comboText, alpha: 0, duration: 400, delay: 2100 });
+        }
       }
       if (e.targetId === net.playerId) {
+        audio.sfx('hurt');
         this.cameras.main.shake(90, 0.0035);
         const vg = document.getElementById('hurt-vignette');
         vg.style.transition = 'none'; vg.style.opacity = '1';
         requestAnimationFrame(() => { vg.style.transition = 'opacity .45s'; vg.style.opacity = '0'; });
       }
+    } else if (e.type === 'basicAttack') {
+      const v = this.views.get(e.playerId);
+      if (v) { v.attackUntil = this.time.now + 320; v.state = 'attack'; v.spr.play('hero-attack', true); }
+      audio.sfx('swing', { stage: e.stage });
+      this.slashArc(e.x + (e.facing || 1) * 40, e.y, e.facing || 1,
+        e.stage === 3 ? 0xffd54f : 0x54f2ff, e.stage === 3);
+      if (e.stage === 3) this.ring(e.x + (e.facing || 1) * 66, e.y + 16, 58, 0xffd54f, 340, 5, 0.1);
     } else if (e.type === 'skill') {
       const v = this.views.get(e.playerId);
       if (v) { v.attackUntil = this.time.now + 380; v.state = 'attack'; v.spr.play('hero-attack', true); }
+      audio.sfx('skill', { skillId: e.skillId });
       this.skillFx(e, v);
     } else if (e.type === 'aoe') {
       this.aoeFx(e);
@@ -267,6 +372,7 @@ export class BattleScene extends Phaser.Scene {
       else if (e.kind === 'restoreMp') this.rise(cx(v), cy(v) + 26, 'riseBlue', 12);
       else if (e.kind === 'stamina') this.rise(cx(v), cy(v) + 26, 'riseGreen', 7);
     } else if (e.type === 'jump') {
+      if (e.playerId === net.playerId) audio.sfx(e.stage === 2 ? 'doubleJump' : 'jump');
       const v = this.views.get(e.playerId);
       if (v) {
         v.stretchUntil = this.time.now + 160;
@@ -284,12 +390,14 @@ export class BattleScene extends Phaser.Scene {
     } else if (e.type === 'jumpDenied') {
       // 体力不足跳不起来：自己头顶飘字反馈，输入不被吞（缓冲内体力够了会自动补跳）
       if (e.playerId === net.playerId) {
+        audio.sfx('denied');
         const t = this.add.text(e.x + 22, e.y - 56, '体力不足', { fontSize: '17px', color: '#ffd54f', fontStyle: 'bold', stroke: '#2a1a05', strokeThickness: 4 }).setOrigin(0.5).setDepth(60);
         this.tweens.add({ targets: t, y: e.y - 92, alpha: 0, duration: 650, onComplete: () => t.destroy() });
         const btn = document.getElementById('btn-jump');
         if (btn) { btn.classList.add('denied'); setTimeout(() => btn.classList.remove('denied'), 320); }
       }
     } else if (e.type === 'landed') {
+      if (e.playerId === net.playerId && e.impact > 260) audio.sfx('land');
       const v = this.views.get(e.playerId);
       if (v) {
         v.squashUntil = this.time.now + (e.impact > 700 ? 220 : 150);
@@ -297,13 +405,30 @@ export class BattleScene extends Phaser.Scene {
         if (e.impact > 420) this.burst(cx(v), v.cont.y + 66, 'white', e.impact > 800 ? 12 : 7);
       }
     } else if (e.type === 'dodge') {
+      if (e.playerId === net.playerId) audio.sfx('dodge');
       const v = this.views.get(e.playerId);
       if (v) { this.spawnGhost(v, 0x54f2ff); this.burst(cx(v), cy(v), 'cyan', 7); }
     } else if (e.type === 'eliminated') {
       const v = this.views.get(e.playerId);
       if (v) { this.burst(cx(v), cy(v), 'fire', 36); this.ring(cx(v), cy(v), 130, 0xffb347, 560, 5, 0.1); }
-      const t = this.add.text(this.scale.width / 2, 96, '💥 有玩家被淘汰！', { fontSize: '24px', color: '#ffb347', fontStyle: 'bold', stroke: '#1a0d00', strokeThickness: 4 }).setOrigin(0.5).setScrollFactor(0).setDepth(90);
-      this.time.delayedCall(1600, () => t.destroy());
+      const nowMs = performance.now();
+      const victimStreak = this.killStreaks.get(e.playerId)?.count || 0;
+      this.killStreaks.delete(e.playerId);
+      if (e.reason === 'fall' && !e.byId) {
+        audio.sfx('fall');
+        this.showBanner('坠 落 ！', `${this.playerName(e.playerId)} 掉出场外`, '#8be9ff');
+      } else if (e.byId) {
+        const prev = this.killStreaks.get(e.byId);
+        const count = prev && nowMs - prev.at <= 6000 ? prev.count + 1 : 1;
+        this.killStreaks.set(e.byId, { count, at: nowMs });
+        const label = victimStreak >= 2 ? '终 结 ！'
+          : count >= 4 ? `${count} 连杀！` : count === 3 ? '三 杀 ！' : count === 2 ? '双 杀 ！' : '击 杀 ！';
+        audio.sfx('kill');
+        this.showBanner(label, `${this.playerName(e.byId)} ⚔ ${this.playerName(e.playerId)}`,
+          count >= 2 || victimStreak >= 2 ? '#ff8a5e' : '#ffd54f');
+        this.slowMo(); // 击杀慢动作（仅表现层）
+        this.cameras.main.shake(150, 0.0045);
+      }
     }
   }
   skillFx(e, v) {
@@ -494,6 +619,10 @@ export class BattleScene extends Phaser.Scene {
       this.time.delayedCall(900, () => t.destroy());
     }
   }
+  basic() {
+    // 普攻连段：本地先播挥砍音的兜底在服务端事件里，这里只发请求（服务端权威判定）
+    net.call('basicAttack');
+  }
   setupKeyboard() {
     const kb = this.input.keyboard;
     if (!kb) return;
@@ -514,10 +643,13 @@ export class BattleScene extends Phaser.Scene {
     kb.on('keyup-W', () => { this.keyJump = false; this.refreshJump(); });
     kb.on('keydown-SHIFT', (e) => { if (!e.repeat) { this.keyDodge = true; this.refreshDodge(); } });
     kb.on('keyup-SHIFT', () => { this.keyDodge = false; this.refreshDodge(); });
-    kb.on('keydown-J', (e) => { if (!e.repeat) this.cast(0); });
-    kb.on('keydown-K', (e) => { if (!e.repeat) this.cast(1); });
+    kb.on('keydown-J', (e) => { if (!e.repeat) this.basic(); }); // J 普攻连段
+    kb.on('keydown-U', (e) => { if (!e.repeat) this.cast(0); });
+    kb.on('keydown-I', (e) => { if (!e.repeat) this.cast(1); });
+    kb.on('keydown-O', (e) => { if (!e.repeat) this.cast(2); });
+    kb.on('keydown-P', (e) => { if (!e.repeat) this.cast(3); });
+    kb.on('keydown-K', (e) => { if (!e.repeat) this.cast(1); }); // 兼容旧键位
     kb.on('keydown-L', (e) => { if (!e.repeat) this.cast(2); });
-    kb.on('keydown-U', (e) => { if (!e.repeat) this.cast(3); });
   }
   bindTouchControls() {
     if (touchBound) return; touchBound = true;
@@ -544,7 +676,8 @@ export class BattleScene extends Phaser.Scene {
     };
     bindBtn('btn-jump', b => { b.touchJump = true; b.refreshJump(); }, b => { b.touchJump = false; b.refreshJump(); });
     bindBtn('btn-dodge', b => { b.touchDodge = true; b.refreshDodge(); }, b => { b.touchDodge = false; b.refreshDodge(); });
-    bindBtn('btn-attack', b => b.cast(0));
+    bindBtn('btn-attack', b => b.basic());
+    bindBtn('btn-skill-0', b => b.cast(0));
     bindBtn('btn-skill-1', b => b.cast(1));
     bindBtn('btn-skill-2', b => b.cast(2));
     bindBtn('btn-skill-3', b => b.cast(3));
@@ -593,14 +726,20 @@ export class BattleScene extends Phaser.Scene {
     zone.addEventListener('lostpointercapture', joyEnd);
   }
   updateSkillButtons(me) {
-    const ids = ['btn-attack', 'btn-skill-1', 'btn-skill-2', 'btn-skill-3'];
+    const ids = ['btn-skill-0', 'btn-skill-1', 'btn-skill-2', 'btn-skill-3'];
+    // 普攻连段指示：●○○ / ●●○ / ●●●
+    const atk = document.getElementById('btn-attack');
+    if (atk) {
+      const combo = me.basicCombo || 0;
+      atk.querySelector('.combo').textContent = '●'.repeat(combo) + '○'.repeat(3 - combo);
+    }
     me.skills.forEach((id, i) => {
       const sk = SKILL_BY_ID[id], cd = me.cooldowns[i];
       const el = document.getElementById(ids[i]);
       if (el.dataset.skillId !== id) {
         el.dataset.skillId = id;
         el.querySelector('img').src = '/assets/icons/' + id + '.png';
-        el.querySelector('.sk-name').textContent = (i === 0 ? '攻击·' : '') + sk.name;
+        el.querySelector('.sk-name').textContent = sk.name;
       }
       const noMp = me.mp < sk.mpCost;
       el.classList.toggle('no-mp', noMp && cd <= 0);
@@ -715,7 +854,10 @@ export class BattleScene extends Phaser.Scene {
       else if (time < v.stretchUntil) { sy = 1.1; sx = 0.93; }
       if (time < v.punchUntil) { sx *= 1.07; sy *= 0.95; }
       v.spr.y = 68 + bob;
-      v.spr.rotation = rot;
+      // 受击方向击退动画：沿伤害方向短暂偏移后回弹
+      const hurtProg = v.hurtAt ? (time - v.hurtAt) / 190 : 1;
+      v.spr.x = 22 + (hurtProg < 1 ? (v.hurtDir || 0) * Math.sin(hurtProg * Math.PI) * 11 : 0);
+      v.spr.rotation = rot + (hurtProg < 1 ? (v.hurtDir || 0) * Math.sin(hurtProg * Math.PI) * 0.14 : 0);
       const baseScaleX = (SPRITE_H * 288 / 272) / 288, baseScaleY = SPRITE_H / 272;
       v.spr.setScale(baseScaleX * sx, baseScaleY * sy);
       if (time < v.hurtUntil) v.spr.setTintFill(0xffffff);
@@ -785,6 +927,13 @@ export class BattleScene extends Phaser.Scene {
       if (me) {
         const selfText = `生命 ${me.hp}/${me.maxHp}  法力 ${me.mp}/${me.maxMp}  体力 ${me.stamina}/${me.maxStamina}  防御 ${me.defense}${me.silenced ? '  🔇沉默' : ''}  · ${Math.round(this.fpsEma)}fps`;
         if (selfText !== this.selfCache) { this.selfCache = selfText; this.selfHud.setText(selfText); }
+        // 低血警告：边缘呼吸泛光 + 心跳（节流）
+        const low = me.alive && me.hp / me.maxHp < 0.3;
+        if (low !== this.lowHpOn) {
+          this.lowHpOn = low;
+          document.getElementById('lowhp-vignette')?.classList.toggle('on', low);
+        }
+        if (low && time > this.heartbeatAt) { this.heartbeatAt = time + 1150; audio.sfx('heartbeat'); }
       }
     }
     if (time - this.btnAt > 100) {

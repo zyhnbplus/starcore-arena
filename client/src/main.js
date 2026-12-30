@@ -2,6 +2,7 @@ import { LobbyScene } from './scenes/LobbyScene.js';
 import { BattleScene } from './scenes/BattleScene.js';
 import { net } from './net.js';
 import { viewport, fitViewport } from './viewport.js';
+import { audio } from './audio.js';
 
 // 阻止长按菜单 / 双指缩放 / 下拉刷新干扰战斗
 document.addEventListener('contextmenu', e => e.preventDefault());
@@ -25,6 +26,18 @@ fsBtn.addEventListener('click', async () => {
 });
 document.addEventListener('fullscreenchange', () => { updateFsBtn(); fitViewport(); setTimeout(fitViewport, 200); });
 
+// ===== 音频：首次手势解锁（移动端策略），静音开关记忆 =====
+const muteBtn = document.getElementById('mute-btn');
+function updateMuteBtn() { muteBtn.textContent = audio.muted ? '🔇 静音' : '🔊 音效'; }
+muteBtn.addEventListener('click', () => { audio.unlock(); audio.toggleMute(); updateMuteBtn(); if (!audio.muted) audio.sfx('click'); });
+updateMuteBtn();
+const unlockAudio = () => audio.unlock();
+document.addEventListener('pointerdown', unlockAudio, { passive: true });
+document.addEventListener('keydown', unlockAudio);
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#lobby button, #lobby .pick, #fullscreen-btn')) audio.sfx('click');
+});
+
 fitViewport();
 net.connect();
 const game = new Phaser.Game({
@@ -42,4 +55,4 @@ const game = new Phaser.Game({
 viewport.game = game;
 fitViewport();
 // 调试/自动化测试钩子（无副作用）
-window.__net = net; window.__game = game; window.__viewport = viewport;
+window.__net = net; window.__game = game; window.__viewport = viewport; window.__audio = audio;

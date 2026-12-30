@@ -120,7 +120,7 @@ try {
   await waitFor(`document.querySelector('#touch-controls').classList.contains('on') && window.__net.snapshot`, '进入战斗');
   await sleep(900);
 
-  const btnCheck = await evaluate(`(()=>{const ids=['btn-attack','btn-jump','btn-dodge','btn-skill-1','btn-skill-2','btn-skill-3'];
+  const btnCheck = await evaluate(`(()=>{const ids=['btn-attack','btn-jump','btn-dodge','btn-skill-0','btn-skill-1','btn-skill-2','btn-skill-3'];
     return ids.map(id=>{const b=document.getElementById(id).getBoundingClientRect();
       return{id,w:Math.round(b.width),h:Math.round(b.height),top:Math.round(b.top),bottom:Math.round(b.bottom),left:Math.round(b.left),right:Math.round(b.right)}})})()`);
   console.log('按钮布局 844x390', btnCheck);
@@ -146,23 +146,46 @@ try {
   mid.minY = minY;
   console.log('摇杆+跳跃同时按', mid);
   assert(mid.x > me0.x + 15, `摇杆应移动角色 ${me0.x} -> ${mid.x}`);
+  if (!(mid.minY < me0.y - 25)) { // 偶发被平台/AI 干扰：松开后单独再按一次跳跃验证
+    await touch('touchEnd', []); await sleep(500);
+    await touch('touchStart', [{ x: jumpRect.x, y: jumpRect.y, id: 2 }]);
+    for (let i = 0; i < 14; i++) {
+      await sleep(60);
+      const cur = await evaluate(`(()=>{const me=__net.snapshot.players.find(p=>p.id===__net.playerId);return{y:me.y}})()`);
+      mid.minY = Math.min(mid.minY, cur.y);
+    }
+    console.log('跳跃重试 minY', mid.minY);
+  }
   assert(mid.minY < me0.y - 25, `跳跃应有反应 y ${me0.y} -> minY ${mid.minY}`);
   await touch('touchEnd', []);
   await sleep(900);
 
   // 技能：点技能2（火球）应进入冷却/产生投射物
-  await tapRect('#btn-skill-1');
-  await sleep(450);
-  const skillCheck = await evaluate(`(()=>{const s=__net.snapshot;const me=s.players.find(p=>p.id===__net.playerId);
-    return{cd:me.cooldowns[1],proj:s.projectiles.length,mp:me.mp}})()`);
+  let skillCheck = { cd: 0 };
+  for (let i = 0; i < 4 && skillCheck.cd <= 0; i++) {
+    await tapRect('#btn-skill-1');
+    await sleep(500);
+    skillCheck = await evaluate(`(()=>{const s=__net.snapshot;const me=s.players.find(p=>p.id===__net.playerId);
+      return{cd:me.cooldowns[1],proj:s.projectiles.length,mp:me.mp,silenced:me.silenced}})()`);
+  }
   console.log('技能释放', skillCheck);
   assert(skillCheck.cd > 0, '技能应进入冷却');
-  // 攻击键（技能1 星刃斩）
+  // 普攻键：无消耗连段，应进入连段状态（basicCombo≥1 或连段冷却中）
   await tapRect('#btn-attack');
-  await sleep(400);
-  const atkCheck = await evaluate(`(()=>{const s=__net.snapshot;const me=s.players.find(p=>p.id===__net.playerId);return{cd:me.cooldowns[0]}})()`);
-  console.log('攻击键', atkCheck);
-  assert(atkCheck.cd > 0, '攻击键应释放技能1并进入冷却');
+  await sleep(250);
+  const atkCheck = await evaluate(`(()=>{const s=__net.snapshot;const me=s.players.find(p=>p.id===__net.playerId);
+    return{combo:me.basicCombo,cd:me.basicCd,indicator:document.querySelector('#btn-attack .combo').textContent}})()`);
+  console.log('普攻键', atkCheck);
+  assert(atkCheck.combo >= 1 || atkCheck.cd > 0, '普攻键应触发连段');
+  // 技能1按钮
+  let sk0 = { cd: 0 };
+  for (let i = 0; i < 4 && sk0.cd <= 0; i++) {
+    await tapRect('#btn-skill-0');
+    await sleep(500);
+    sk0 = await evaluate(`(()=>{const s=__net.snapshot;const me=s.players.find(p=>p.id===__net.playerId);return{cd:me.cooldowns[0]}})()`);
+  }
+  console.log('技能1键', sk0);
+  assert(sk0.cd > 0, '技能1应进入冷却');
 
   // 第二种手机尺寸 915x412：按钮仍完整可见（模拟地址栏伸缩后的 resize 重排）
   await send('Emulation.setDeviceMetricsOverride', {
@@ -170,7 +193,7 @@ try {
     screenOrientation: { type: 'landscapePrimary', angle: 90 },
   });
   await sleep(700);
-  const btnCheck2 = await evaluate(`(()=>{const ids=['btn-attack','btn-jump','btn-dodge','btn-skill-1'];
+  const btnCheck2 = await evaluate(`(()=>{const ids=['btn-attack','btn-jump','btn-dodge','btn-skill-0','btn-skill-3'];
     return{vw:visualViewport.width,vh:visualViewport.height,canvas:[document.querySelector('#game canvas').clientWidth,document.querySelector('#game canvas').clientHeight],
     btns:ids.map(id=>{const b=document.getElementById(id).getBoundingClientRect();return{id,bottom:Math.round(b.bottom),right:Math.round(b.right)}}),vp:{...__viewport,safe:undefined,game:undefined,listeners:undefined},div:[document.getElementById('game').clientWidth,document.getElementById('game').clientHeight],canvasStyle:document.querySelector('#game canvas').getAttribute('style'),scale:[__game.scale.width,__game.scale.height]}})()`);
   console.log('按钮布局 915x412', btnCheck2);

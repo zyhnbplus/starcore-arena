@@ -14,7 +14,7 @@
   "private": true,
   "scripts": {
     "start": "node server/index.js",
-    "test": "node scripts/jump-test.mjs && node scripts/smoke-test.mjs && node scripts/ai-test.mjs"
+    "test": "node scripts/jump-test.mjs && node scripts/feel-test.mjs && node scripts/smoke-test.mjs && node scripts/ai-test.mjs"
   },
   "type": "module",
   "version": "0.1.0"

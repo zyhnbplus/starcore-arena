@@ -11,6 +11,15 @@ export const CONFIG = {
   costs: { jumpStamina: 20, doubleJumpStamina: 15, dodgeStamina: 25 },
   regen: { staminaPerSec: 10, mpPerSec: 4 },
   dodge: { speed: 620, durationMs: 220, cooldownMs: 700 },
+  // 普攻三段连斩：无消耗，服务端权威矩形判定，装备 basicDmg 百分比修正生效
+  basicAttack: {
+    damages: [6, 7, 10],        // 三段原始伤害（第三段带小击退）
+    rangeW: 108, rangeH: 92,    // 前方判定矩形
+    cooldownMs: 340,            // 段间最小间隔
+    finisherCooldownMs: 560,    // 第三段后收招
+    comboWindowMs: 950,         // 连段窗口：窗口内再按接下一段，超时从第一段重来
+    finisherKnockback: 380,     // 第三段击退速度 px/s
+  },
   // 战斗手感（服务端统一判定，真人/AI 同规则）
   feel: {
     coyoteMs: 120,        // 走出平台边缘后仍可起跳的宽限

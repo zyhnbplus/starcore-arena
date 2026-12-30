@@ -2,7 +2,7 @@
 import { CONFIG } from '../../shared/data/config.js';
 import { SKILLS, SKILL_BY_ID, DEFAULT_SKILLS } from '../../shared/data/skills.js';
 import { EQUIPMENT, EQUIP_BY_ID, SLOTS, DEFAULT_LOADOUT } from '../../shared/data/equipment.js';
-import { createMatch, step, castSkill, snapshot, results } from './simulation.js';
+import { createMatch, step, castSkill, basicAttack, snapshot, results } from './simulation.js';
 import { AI_DIFFICULTIES, AI_NAMES, createBrain, updateBots } from './ai.js';
 
 const randPick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -134,7 +134,9 @@ export class Room {
     clearInterval(this.timer);
     this.timer = setInterval(() => {
       // AI 与真人共用输入表与 castSkill 校验路径
-      updateBots(this.match, this.brains, this.inputs, (id, slot) => castSkill(this.match, id, slot));
+      updateBots(this.match, this.brains, this.inputs,
+        (id, slot) => castSkill(this.match, id, slot),
+        (id) => basicAttack(this.match, id));
       step(this.match, this.inputs, dt);
       const events = this.match.events.splice(0);
       this.io.to(this.code).emit('snapshot', snapshot(this.match));
@@ -165,6 +167,10 @@ export class Room {
   handleSkill(id, slot) {
     if (this.phase !== 'battle' || !this.match) return { ok: false, error: '未在战斗中' };
     return castSkill(this.match, id, Math.max(0, Math.min(3, Number(slot) || 0)));
+  }
+  handleBasic(id) {
+    if (this.phase !== 'battle' || !this.match) return { ok: false, error: '未在战斗中' };
+    return basicAttack(this.match, id);
   }
   disconnect(id) {
     const p = this.players.get(id);
