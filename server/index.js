@@ -39,6 +39,9 @@ io.on('connection', (socket) => {
     }
   });
   socket.on('ready', ({ ready } = {}) => roomOf()?.setReady(socket.id, ready));
+  socket.on('addBot', ({ difficulty } = {}, ack) => { const r = roomOf()?.addBot(socket.id, difficulty) || { ok: false, error: '不在房间' }; ack?.(r); });
+  socket.on('removeBot', ({ botId } = {}, ack) => { const r = roomOf()?.removeBot(socket.id, botId) || { ok: false, error: '不在房间' }; ack?.(r); });
+  socket.on('setBotDifficulty', ({ botId, difficulty } = {}, ack) => { const r = roomOf()?.setBotDifficulty(socket.id, botId, difficulty) || { ok: false, error: '不在房间' }; ack?.(r); });
   socket.on('start', (_payload, ack) => { const r = roomOf()?.start(socket.id) || { ok: false, error: '不在房间' }; ack?.(r); });
   socket.on('restart', (_payload, ack) => { const r = roomOf()?.restart(socket.id) || { ok: false, error: '不在房间' }; ack?.(r); });
   socket.on('input', (input) => roomOf()?.handleInput(socket.id, input));

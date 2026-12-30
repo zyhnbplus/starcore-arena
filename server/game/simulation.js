@@ -38,6 +38,7 @@ export function createMatch(roomPlayers, seed, winMode = 'default') {
     const stats = computeStats(rp.loadout, CONFIG.base);
     return {
       id: rp.id, name: rp.name, color: rp.color, seat: i,
+      isAI: !!rp.isAI, difficulty: rp.difficulty || null,
       x: map.spawns[i].x, y: map.spawns[i].y, vx: 0, vy: 0,
       facing: i % 2 === 0 ? 1 : -1, onGround: true,
       maxHp: stats.hp, hp: stats.hp, maxMp: stats.mp, mp: stats.mp,
@@ -281,7 +282,7 @@ export function snapshot(match) {
     timeLeft: Math.round(match.timeLeft * 10) / 10, elapsed: Math.round(match.elapsed * 10) / 10,
     finished: match.finished, winnerId: match.winnerId, finishReason: match.finishReason,
     players: match.players.map(p => ({
-      id: p.id, name: p.name, color: p.color, seat: p.seat,
+      id: p.id, name: p.name, color: p.color, seat: p.seat, isAI: p.isAI, difficulty: p.difficulty,
       x: Math.round(p.x), y: Math.round(p.y), vx: Math.round(p.vx), vy: Math.round(p.vy),
       facing: p.facing, onGround: p.onGround, alive: p.alive, connected: p.connected,
       hp: Math.round(p.hp), maxHp: p.maxHp, mp: Math.round(p.mp), maxMp: p.maxMp,
@@ -298,7 +299,7 @@ export function snapshot(match) {
 export function results(match) {
   return {
     winnerId: match.winnerId, reason: match.finishReason,
-    players: match.players.map(p => ({ id: p.id, name: p.name, kills: p.kills, damageDealt: Math.round(p.damageDealt), hp: Math.round(p.hp), alive: p.alive }))
+    players: match.players.map(p => ({ id: p.id, name: p.name, isAI: p.isAI, difficulty: p.difficulty, kills: p.kills, damageDealt: Math.round(p.damageDealt), hp: Math.round(p.hp), alive: p.alive }))
       .sort((a, b) => b.kills - a.kills || b.damageDealt - a.damageDealt),
   };
 }

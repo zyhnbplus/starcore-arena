@@ -29,7 +29,7 @@ export class LobbyScene extends Phaser.Scene {
     this.inRoom = false;
     this.el.innerHTML = `
       <div class="hero-wrap"><img class="hero-img" src="/assets/hero-attack.png" alt="星核战士">
-      <div><h1>⭐ 星核平台乱斗</h1><div class="sub">2-4人联机 · 选装备与技能卡 · 平台乱斗 180 秒</div></div>
+      <div><h1>⭐ 星核平台乱斗</h1><div class="sub">2-4人联机 · 可加AI陪练单人开打 · 选装备与技能卡 · 平台乱斗 180 秒</div></div>
       <img class="hero-img flip" src="/assets/hero-run.png" alt="星核战士"></div>
       <div class="card">
         <div class="row"><input id="name" placeholder="你的昵称" maxlength="12" style="flex:1">
@@ -66,15 +66,23 @@ export class LobbyScene extends Phaser.Scene {
         <img class="sk-icon" src="/assets/icons/${sk.id}.png" alt="${sk.name}">
         <b>${sk.name} <small>[${TYPE_NAMES[sk.type]}]</small></b>
         <span>${sk.desc}<br>法力${sk.mpCost} · 冷却${sk.cooldownSec}s · 体力${sk.staminaCost}</span></div>`).join('');
+    const DIFF_NAMES = { easy: '简单', normal: '普通', hard: '困难' };
+    const playerHtml = s.players.map(p => `<div>${p.id === s.hostId ? '👑' : '•'} ${p.isAI ? '🤖 ' : ''}${this.esc(p.name)}${p.isAI ? ` <small style="color:#ffd54f">[AI·${DIFF_NAMES[p.difficulty] || '普通'}]</small>` : ''} ${p.ready ? '✅已准备' : '⏳未准备'} ${p.connected ? '' : '（掉线）'}
+      ${isHost && p.isAI && s.phase !== 'battle' ? `<select data-bot-diff="${p.id}">${Object.entries(DIFF_NAMES).map(([k, v]) => `<option value="${k}" ${p.difficulty === k ? 'selected' : ''}>${v}</option>`).join('')}</select> <button class="ghost" data-remove-bot="${p.id}" style="padding:2px 10px">移除</button>` : ''}
+      <br><small style="color:#9fb0e8">技能：${p.skills.map(id => SKILLS.find(x => x.id === id)?.name).join('、')}</small></div>`).join('');
     const resultHtml = this.results ? `<div class="card"><b>🏆 结算</b>
-      <div>胜者：${this.esc(this.results.players.find(p => p.id === this.results.winnerId)?.name || '无')}（${this.results.reason}）</div>
-      ${this.results.players.map(p => `<div>${this.esc(p.name)}：击杀 ${p.kills} · 伤害 ${p.damageDealt} · 剩余生命 ${p.hp}</div>`).join('')}
+      <div>胜者：${this.results.players.find(p => p.id === this.results.winnerId)?.isAI ? '🤖 ' : ''}${this.esc(this.results.players.find(p => p.id === this.results.winnerId)?.name || '无')}（${this.results.reason}）</div>
+      ${this.results.players.map(p => `<div>${p.isAI ? '🤖 ' : ''}${this.esc(p.name)}：击杀 ${p.kills} · 伤害 ${p.damageDealt} · 剩余生命 ${p.hp}</div>`).join('')}
       ${isHost ? '<button id="restart" style="margin-top:8px">重开（回大厅）</button>' : '<div>等待房主重开…</div>'}</div>` : '';
     this.el.innerHTML = `
       <h1>⭐ 星核平台乱斗</h1>
       <div class="card"><div class="row"><span>房间码</span><span class="code">${s.code}</span>
         <span style="color:#9fb0e8">发给朋友加入（2-4人）</span></div>
-        <div id="players">${s.players.map(p => `<div>${p.id === s.hostId ? '👑' : '•'} ${this.esc(p.name)} ${p.ready ? '✅已准备' : '⏳未准备'} ${p.connected ? '' : '（掉线）'}<br><small style="color:#9fb0e8">技能：${p.skills.map(id => SKILLS.find(x => x.id === id)?.name).join('、')}</small></div>`).join('')}</div>
+        <div id="players">${playerHtml}</div>
+        ${isHost && s.phase !== 'battle' ? `<div class="row" style="margin-top:10px">
+          <button id="add-bot" class="ghost" ${s.players.length >= 4 ? 'disabled' : ''}>🤖 添加AI陪练</button>
+          <select id="bot-diff">${Object.entries(DIFF_NAMES).map(([k, v]) => `<option value="${k}" ${k === (this.botDiff || 'normal') ? 'selected' : ''}>${v}</option>`).join('')}</select>
+          <span style="color:#9fb0e8;font-size:13px">单人 + AI 即可开打，最多4名参战者</span></div>` : ''}
         <div class="row" style="margin-top:10px">
           <button id="ready" class="${me?.ready ? 'ready-on' : ''}">${me?.ready ? '取消准备' : '准备'}</button>
           ${isHost ? `<button id="start" ${allReady ? '' : 'disabled'}>开始战斗</button>
@@ -92,6 +100,21 @@ export class LobbyScene extends Phaser.Scene {
     };
     const wm = this.el.querySelector('#winmode');
     if (wm) wm.onchange = () => net.send('setWinMode', { winMode: wm.value });
+    const addBot = this.el.querySelector('#add-bot');
+    if (addBot) addBot.onclick = async () => {
+      const diff = this.el.querySelector('#bot-diff')?.value || 'normal';
+      this.botDiff = diff;
+      const r = await net.call('addBot', { difficulty: diff });
+      if (!r.ok) this.el.querySelector('#msg').textContent = r.error;
+    };
+    const botDiffSel = this.el.querySelector('#bot-diff');
+    if (botDiffSel) botDiffSel.onchange = () => { this.botDiff = botDiffSel.value; };
+    this.el.querySelectorAll('[data-remove-bot]').forEach(el => el.onclick = async () => {
+      const r = await net.call('removeBot', { botId: el.dataset.removeBot });
+      if (!r.ok) this.el.querySelector('#msg').textContent = r.error;
+    });
+    this.el.querySelectorAll('[data-bot-diff]').forEach(el => el.onchange = () =>
+      net.call('setBotDifficulty', { botId: el.dataset.botDiff, difficulty: el.value }));
     const rs = this.el.querySelector('#restart');
     if (rs) rs.onclick = async () => { this.results = null; await net.call('restart'); };
     this.el.querySelectorAll('[data-equip]').forEach(el => el.onclick = () => {

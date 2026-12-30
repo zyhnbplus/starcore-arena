@@ -52,7 +52,7 @@ export class BattleScene extends Phaser.Scene {
       if (this.ended) return; this.ended = true;
       const winner = r.players.find(p => p.id === r.winnerId);
       this.add.text(this.scale.width / 2, this.scale.height / 2 - 40,
-        `🏆 ${winner ? winner.name : '无人'} 获胜！\n${r.players.map(p => `${p.name} 击杀${p.kills} 伤害${p.damageDealt}`).join('\n')}\n3秒后回大厅…`,
+        `🏆 ${winner ? (winner.isAI ? '🤖 ' : '') + winner.name : '无人'} 获胜！\n${r.players.map(p => `${p.isAI ? '🤖 ' : ''}${p.name} 击杀${p.kills} 伤害${p.damageDealt}`).join('\n')}\n3秒后回大厅…`,
         { fontSize: '24px', color: '#ffd54f', align: 'center', backgroundColor: 'rgba(8,14,44,.78)', padding: { x: 18, y: 14 } })
         .setOrigin(0.5).setScrollFactor(0).setDepth(99);
       this.time.delayedCall(3000, () => { this.scene.start('Lobby'); });
@@ -187,7 +187,7 @@ export class BattleScene extends Phaser.Scene {
     const spr = this.add.sprite(22, 68, 'hero', 0).setOrigin(0.5, 1);
     spr.setDisplaySize(SPRITE_H * 288 / 272, SPRITE_H);
     spr.setTint(SEAT_TINTS[seat % 4]);
-    const name = this.add.text(22, -64, p.name, { fontSize: '15px', color: SEAT_COLORS[seat % 4], fontStyle: 'bold', stroke: '#05081f', strokeThickness: 4 }).setOrigin(0.5);
+    const name = this.add.text(22, -64, p.isAI ? `🤖 ${p.name}` : p.name, { fontSize: '15px', color: SEAT_COLORS[seat % 4], fontStyle: 'bold', stroke: '#05081f', strokeThickness: 4 }).setOrigin(0.5);
     const barBg = this.add.rectangle(22, -48, 60, 8, 0x05081f, 0.72).setStrokeStyle(1, 0x9ff7ff, 0.55);
     const bar = this.add.rectangle(22 - 29, -48, 58, 6, 0x69f0ae).setOrigin(0, 0.5);
     const cont = this.add.container(p.x, p.y, [glow, shadow, spr, name, barBg, bar]).setDepth(20);
@@ -262,7 +262,7 @@ export class BattleScene extends Phaser.Scene {
     }
     const me = snap.players.find(p => p.id === net.playerId);
     const mm = String(Math.floor(snap.timeLeft / 60)), ss = String(Math.floor(snap.timeLeft % 60)).padStart(2, '0');
-    this.hud.setText(`⏱ ${mm}:${ss}   ${snap.players.map(p => `${p.name} ❤${p.hp} ⚔${p.kills}`).join('   ')}`);
+    this.hud.setText(`⏱ ${mm}:${ss}   ${snap.players.map(p => `${p.isAI ? '🤖' : ''}${p.name} ❤${p.hp} ⚔${p.kills}`).join('   ')}`);
     if (me) {
       this.selfHud.setText(`生命 ${me.hp}/${me.maxHp}  法力 ${me.mp}/${me.maxMp}  体力 ${me.stamina}/${me.maxStamina}  防御 ${me.defense}${me.silenced ? '  🔇沉默' : ''}`);
       me.skills.forEach((id, i) => {
