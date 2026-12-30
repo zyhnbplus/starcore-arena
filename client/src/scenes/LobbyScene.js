@@ -7,10 +7,9 @@ import { CONFIG } from '/shared/data/config.js';
 export class LobbyScene extends Phaser.Scene {
   constructor() { super('Lobby'); }
   preload() {
-    this.load.image('hero-idle', '/assets/hero-idle.png');
-    this.load.image('hero-run', '/assets/hero-run.png');
-    this.load.image('hero-attack', '/assets/hero-attack.png');
+    this.load.spritesheet('hero', '/assets/hero-sheet.png', { frameWidth: 288, frameHeight: 272 });
     this.load.image('bg', '/assets/bg.jpg');
+    for (const sk of SKILLS) this.load.image('icon-' + sk.id, '/assets/icons/' + sk.id + '.png');
   }
   create() {
     this.el = document.getElementById('lobby');
@@ -63,7 +62,8 @@ export class LobbyScene extends Phaser.Scene {
         <div class="pick ${this.loadout[slot.id] === e.id ? 'sel' : ''}" data-equip="${e.id}" data-slot="${slot.id}">
           <b>${e.name}</b><span>${e.desc}</span></div>`).join('')}</div>`).join('');
     const skillHtml = SKILLS.map(sk => `
-      <div class="pick ${this.skills.includes(sk.id) ? 'sel' : ''}" data-skill="${sk.id}">
+      <div class="pick skill-pick ${this.skills.includes(sk.id) ? 'sel' : ''}" data-skill="${sk.id}">
+        <img class="sk-icon" src="/assets/icons/${sk.id}.png" alt="${sk.name}">
         <b>${sk.name} <small>[${TYPE_NAMES[sk.type]}]</small></b>
         <span>${sk.desc}<br>法力${sk.mpCost} · 冷却${sk.cooldownSec}s · 体力${sk.staminaCost}</span></div>`).join('');
     const resultHtml = this.results ? `<div class="card"><b>🏆 结算</b>

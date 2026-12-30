@@ -1,6 +1,6 @@
 // 战斗场景：精灵角色 + 星空视差背景 + 服务器快照插值，只发送输入与技能请求。
 import { net } from '../net.js';
-import { SKILL_BY_ID } from '/shared/data/skills.js';
+import { SKILLS, SKILL_BY_ID } from '/shared/data/skills.js';
 import { CONFIG } from '/shared/data/config.js';
 
 const SEAT_TINTS = [0xffffff, 0xffc0ae, 0xbdf5c9, 0xdcc2ff];
@@ -10,12 +10,18 @@ const SPRITE_H = 108;
 export class BattleScene extends Phaser.Scene {
   constructor() { super('Battle'); }
   preload() {
-    if (!this.textures.exists('hero-idle')) {
-      this.load.image('hero-idle', '/assets/hero-idle.png');
-      this.load.image('hero-run', '/assets/hero-run.png');
-      this.load.image('hero-attack', '/assets/hero-attack.png');
+    if (!this.textures.exists('hero')) {
+      this.load.spritesheet('hero', '/assets/hero-sheet.png', { frameWidth: 288, frameHeight: 272 });
       this.load.image('bg', '/assets/bg.jpg');
+      for (const sk of SKILLS) this.load.image('icon-' + sk.id, '/assets/icons/' + sk.id + '.png');
     }
+  }
+  makeAnims() {
+    if (this.anims.exists('hero-run')) return;
+    this.anims.create({ key: 'hero-idle', frames: [{ key: 'hero', frame: 0 }], frameRate: 1 });
+    this.anims.create({ key: 'hero-attack', frames: this.anims.generateFrameNumbers('hero', { frames: [1, 2] }), frameRate: 11, repeat: 0 });
+    this.anims.create({ key: 'hero-jump', frames: [{ key: 'hero', frame: 3 }], frameRate: 1 });
+    this.anims.create({ key: 'hero-run', frames: this.anims.generateFrameNumbers('hero', { start: 4, end: 7 }), frameRate: 10, repeat: -1 });
   }
   create() {
     this.views = new Map(); this.projViews = new Map();
@@ -36,6 +42,7 @@ export class BattleScene extends Phaser.Scene {
       dg.fillStyle(0xffffff, 0.35); dg.fillCircle(8, 8, 8);
       dg.generateTexture('dot', 16, 16); dg.destroy();
     }
+    this.makeAnims();
     this.drawPlatforms(map);
     this.hud = this.add.text(14, 10, '', { fontSize: '18px', color: '#eaf6ff', backgroundColor: 'rgba(8,14,44,.62)', padding: { x: 10, y: 6 } }).setScrollFactor(0).setDepth(50);
     this.selfHud = this.add.text(14, 50, '', { fontSize: '15px', color: '#bfe9ff', backgroundColor: 'rgba(8,14,44,.62)', padding: { x: 10, y: 6 } }).setScrollFactor(0).setDepth(50);
@@ -104,7 +111,7 @@ export class BattleScene extends Phaser.Scene {
       this.burst(e.x, e.y, [0xff9a3d, 0xffd54f], 24, 340);
     } else if (e.type === 'skill') {
       const v = this.views.get(e.playerId);
-      if (v) v.attackUntil = this.time.now + 380;
+      if (v) { v.attackUntil = this.time.now + 380; v.state = 'attack'; v.spr.play('hero-attack', true); }
       const c = this.add.circle(e.x, e.y, 36, 0x54f2ff, 0.30).setDepth(5).setStrokeStyle(2, 0xbffcff, 0.9);
       this.tweens.add({ targets: c, scale: 1.9, alpha: 0, duration: 360, onComplete: () => c.destroy() });
       this.burst(e.x, e.y, [0x54f2ff, 0xffb347, 0xffffff], 10, 190);
@@ -146,7 +153,16 @@ export class BattleScene extends Phaser.Scene {
     this.btnDodge = this.makeButton(W() - 176, H() - 64, 34, '闪避', () => this.inputState.dodge = true, () => this.inputState.dodge = false);
     this.skillBtns = [0, 1, 2, 3].map(i => {
       const x = W() - 76 - (i % 2) * 92, y = H() - 196 - Math.floor(i / 2) * 92;
-      return this.makeButton(x, y, 40, `技能${i + 1}`, () => this.cast(i));
+      const btn = this.makeButton(x, y, 40, '', () => this.cast(i));
+      btn.icon = this.add.image(x, y - 4, 'icon-slash').setDisplaySize(70, 70).setScrollFactor(0).setDepth(81);
+      const maskG = this.make.graphics({ x: 0, y: 0 }, false).setScrollFactor(0);
+      maskG.fillStyle(0xffffff); maskG.fillCircle(x, y - 4, 33);
+      btn.icon.setMask(maskG.createGeometryMask());
+      btn.shade = this.add.graphics().setScrollFactor(0).setDepth(82);
+      btn.t.setY(y + 30).setFontSize(11).setDepth(83);
+      btn.cdText = this.add.text(x, y - 4, '', { fontSize: '19px', color: '#ffffff', fontStyle: 'bold', stroke: '#05081f', strokeThickness: 4 }).setOrigin(0.5).setScrollFactor(0).setDepth(83);
+      btn.skillId = null;
+      return btn;
     });
     this.scale.on('resize', () => this.scene.restart());
     this.keys = this.input.keyboard.addKeys('A,D,SPACE,SHIFT,J,K,L,U');
@@ -168,21 +184,20 @@ export class BattleScene extends Phaser.Scene {
     const seat = p.seat ?? 0;
     const shadow = this.add.ellipse(22, 66, 56, 13, 0x02040f, 0.5);
     const glow = this.add.ellipse(22, 64, 74, 18, seat === 1 ? 0xff8a5e : 0x54f2ff, 0.22);
-    const spr = this.add.image(22, 66, 'hero-idle').setOrigin(0.5, 1);
-    spr.setDisplaySize(SPRITE_H * spr.width / spr.height, SPRITE_H);
+    const spr = this.add.sprite(22, 68, 'hero', 0).setOrigin(0.5, 1);
+    spr.setDisplaySize(SPRITE_H * 288 / 272, SPRITE_H);
     spr.setTint(SEAT_TINTS[seat % 4]);
     const name = this.add.text(22, -64, p.name, { fontSize: '15px', color: SEAT_COLORS[seat % 4], fontStyle: 'bold', stroke: '#05081f', strokeThickness: 4 }).setOrigin(0.5);
     const barBg = this.add.rectangle(22, -48, 60, 8, 0x05081f, 0.72).setStrokeStyle(1, 0x9ff7ff, 0.55);
     const bar = this.add.rectangle(22 - 29, -48, 58, 6, 0x69f0ae).setOrigin(0, 0.5);
     const cont = this.add.container(p.x, p.y, [glow, shadow, spr, name, barBg, bar]).setDepth(20);
-    v = { cont, spr, bar, name, tx: p.x, ty: p.y, seat, attackUntil: 0, hurtUntil: 0, phase: Math.random() * 6.28, tex: 'hero-idle' };
+    v = { cont, spr, bar, name, tx: p.x, ty: p.y, seat, attackUntil: 0, hurtUntil: 0, phase: Math.random() * 6.28, state: '' };
     this.views.set(p.id, v);
     return v;
   }
-  setTex(v, key) {
-    if (v.tex === key) return; v.tex = key;
-    v.spr.setTexture(key);
-    v.spr.setDisplaySize(SPRITE_H * v.spr.width / v.spr.height, SPRITE_H);
+  setState(v, state) {
+    if (v.state === state) return; v.state = state;
+    v.spr.play('hero-' + state, true);
   }
   update(time) {
     const snap = net.snapshot; if (!snap) return;
@@ -203,15 +218,15 @@ export class BattleScene extends Phaser.Scene {
       v.cont.y += (v.ty - v.cont.y) * 0.45;
       const moving = Math.abs(p.vx) > 35;
       const attacking = time < v.attackUntil;
-      this.setTex(v, attacking ? 'hero-attack' : (moving || !p.onGround ? 'hero-run' : 'hero-idle'));
+      if (!attacking) this.setState(v, !p.onGround ? 'jump' : (moving ? 'run' : 'idle'));
       v.spr.setFlipX(p.facing < 0);
       // 呼吸 / 奔跑弹跳 / 空中倾斜
       let bob = 0, rot = 0;
       if (attacking) { rot = p.facing * 0.06; }
       else if (!p.onGround) { rot = Phaser.Math.Clamp(p.vy / 2600, -0.16, 0.2) * p.facing; }
-      else if (moving) { bob = -Math.abs(Math.sin(time / 85 + v.phase)) * 5; rot = p.facing * 0.07; }
+      else if (moving) { bob = -Math.abs(Math.sin(time / 100 + v.phase)) * 2.5; rot = p.facing * 0.05; }
       else { bob = Math.sin(time / 480 + v.phase) * 2.2; }
-      v.spr.y = 66 + bob;
+      v.spr.y = 68 + bob;
       v.spr.rotation = rot;
       // 受击闪白
       if (time < v.hurtUntil) v.spr.setTintFill(0xffffff);
@@ -252,9 +267,21 @@ export class BattleScene extends Phaser.Scene {
       this.selfHud.setText(`生命 ${me.hp}/${me.maxHp}  法力 ${me.mp}/${me.maxMp}  体力 ${me.stamina}/${me.maxStamina}  防御 ${me.defense}${me.silenced ? '  🔇沉默' : ''}`);
       me.skills.forEach((id, i) => {
         const sk = SKILL_BY_ID[id], btn = this.skillBtns[i], cd = me.cooldowns[i];
-        btn.t.setText(cd > 0 ? `${sk.name}\n${cd.toFixed(1)}s` : `${sk.name}\n蓝${sk.mpCost}`);
-        btn.c.setFillStyle(me.mp < sk.mpCost ? 0x5c1626 : 0x0d1b4d, cd > 0 ? 0.30 : 0.55);
-        btn.c.setStrokeStyle(2.5, cd > 0 ? 0x5a6b9e : 0x54f2ff, 0.85);
+        if (btn.skillId !== id) { btn.skillId = id; btn.icon.setTexture('icon-' + id); btn.t.setText(sk.name); }
+        const noMp = me.mp < sk.mpCost;
+        btn.cdText.setText(cd > 0 ? cd.toFixed(1) : (noMp ? `蓝${sk.mpCost}` : ''));
+        btn.cdText.setColor(cd > 0 ? '#ffffff' : '#ff8a7a');
+        btn.icon.setAlpha(cd > 0 ? 0.72 : (noMp ? 0.5 : 1));
+        if (noMp && cd <= 0) btn.icon.setTint(0xcc7777); else btn.icon.clearTint();
+        btn.c.setFillStyle(noMp ? 0x5c1626 : 0x0d1b4d, 0.55);
+        btn.c.setStrokeStyle(2.5, cd > 0 ? 0x5a6b9e : (noMp ? 0xff6b5e : 0x54f2ff), 0.9);
+        btn.shade.clear();
+        if (cd > 0) {
+          const frac = Math.min(1, cd / sk.cooldownSec);
+          btn.shade.fillStyle(0x02040f, 0.58);
+          btn.shade.slice(btn.x, btn.y - 4, 34, Phaser.Math.DegToRad(-90), Phaser.Math.DegToRad(-90 + 360 * frac), false);
+          btn.shade.fillPath();
+        }
       });
     }
   }
