@@ -58,9 +58,10 @@ export class BattleScene extends Phaser.Scene {
     activeBattle = this;
     window.__battle = this;
     this.views = new Map(); this.projViews = new Map();
-    this.inputState = { move: 0, jump: false, dodge: false };
+    this.inputState = { move: 0, jump: false, dodge: false, down: false };
     this.touchMove = 0; this.keyMove = 0;
     this.touchJump = false; this.keyJump = false; this.touchDodge = false; this.keyDodge = false;
+    this.touchDown = false; this.keyDown = false; // 下+跳跃 = 下落穿台
     this.jumpDownAt = 0; this.dodgeDownAt = 0; this.jumpReleaseTimer = null; this.dodgeReleaseTimer = null;
     this.lastSentAt = 0; this.ended = false; this.castBuffer = null;
     this.fpsEma = 60; this.qualityCheckAt = 0; this.goodChecks = 0; // 2高 1中 0低
@@ -204,8 +205,20 @@ export class BattleScene extends Phaser.Scene {
       for (const pl of map.platforms) {
         const h = pl.ground ? 58 : pl.h;
         g.fillStyle(0x02040f, 0.35); g.fillRoundedRect(pl.x + 4, pl.y + 8, pl.w, h, 8);
-        g.fillGradientStyle(0x2a3568, 0x232c5c, 0x11173d, 0x0c1130, 1);
+        // 单向平台岩体半透明（可从下方穿过），地面保持实心不透明
+        g.fillGradientStyle(0x2a3568, 0x232c5c, 0x11173d, 0x0c1130, pl.ground ? 1 : 0.72);
         g.fillRoundedRect(pl.x, pl.y, pl.w, h, 7);
+        if (!pl.ground) {
+          // 顶部发光边下方的上行箭头：提示可跳穿上顶、站上按 下+跳 穿台下落
+          g.fillStyle(0x9ff7ff, 0.75);
+          for (let x = pl.x + 34; x < pl.x + pl.w - 20; x += 72) {
+            g.fillTriangle(x, pl.y + 8, x - 6, pl.y + 16, x + 6, pl.y + 16);
+          }
+          g.lineStyle(2, 0x54f2ff, 0.4); // 底部虚线边
+          for (let x = pl.x + 6; x < pl.x + pl.w - 14; x += 26) {
+            g.beginPath(); g.moveTo(x, pl.y + h - 2); g.lineTo(x + 14, pl.y + h - 2); g.strokePath();
+          }
+        }
         g.lineStyle(2, 0x3d4c94, 0.35);
         for (let x = pl.x + 18; x < pl.x + pl.w - 10; x += 46) {
           g.beginPath(); g.moveTo(x, pl.y + h - 6); g.lineTo(x + 16, pl.y + 12); g.strokePath();
@@ -631,12 +644,15 @@ export class BattleScene extends Phaser.Scene {
   sendInput(force = false) {
     const now = performance.now();
     const move = this.keyMove || this.touchMove;
+    const down = !!(this.keyDown || this.touchDown);
+    if (down !== this.inputState.down) force = true; // 下拉状态变化立即发（下落穿台要跟手）
     if (!force) {
       if (now - this.lastSentAt < 8) return;               // 合并高频 pointermove
       if (Math.abs(move - (this.lastSentMove ?? 0)) < 0.04) return; // 没变化不发
     }
     this.lastSentAt = now; this.lastSentMove = move;
     this.inputState.move = move;
+    this.inputState.down = down;
     net.send('input', this.inputState);
   }
   setJump(held) {
@@ -648,7 +664,8 @@ export class BattleScene extends Phaser.Scene {
       this.sendInput(true);
       // 本地即时反馈：按下就响+拉伸（服务器事件回来不重复播音）
       const me = net.snapshot?.players.find(p => p.id === net.playerId);
-      if (me && me.alive) {
+      const dropping = (this.keyDown || this.touchDown) && me?.onPlatform; // 下+跳=下落穿台，不播跳跃反馈
+      if (me && me.alive && !dropping) {
         this.predJumpAt = performance.now();
         audio.sfx(me.onGround ? 'jump' : 'doubleJump');
         const v = this.views.get(net.playerId);
@@ -736,6 +753,10 @@ export class BattleScene extends Phaser.Scene {
     kb.on('keyup-SPACE', () => { this.keyJump = false; this.refreshJump(); });
     kb.on('keydown-W', (e) => { if (!e.repeat) { this.keyJump = true; this.refreshJump(); } });
     kb.on('keyup-W', () => { this.keyJump = false; this.refreshJump(); });
+    kb.on('keydown-S', (e) => { if (!e.repeat) { this.keyDown = true; this.sendInput(true); } }); // S/↓+空格=下落穿台
+    kb.on('keyup-S', () => { this.keyDown = false; this.sendInput(true); });
+    kb.on('keydown-DOWN', (e) => { if (!e.repeat) { this.keyDown = true; this.sendInput(true); } });
+    kb.on('keyup-DOWN', () => { this.keyDown = false; this.sendInput(true); });
     kb.on('keydown-SHIFT', (e) => { if (!e.repeat) { this.keyDodge = true; this.refreshDodge(); } });
     kb.on('keyup-SHIFT', () => { this.keyDodge = false; this.refreshDodge(); });
     kb.on('keydown-J', (e) => { if (!e.repeat) this.basic(); }); // J 普攻连段
@@ -803,6 +824,7 @@ export class BattleScene extends Phaser.Scene {
       const dead = 9;
       activeBattle.touchMove = Math.abs(dx) < dead ? 0
         : Math.sign(dx) * Math.min(1, (Math.abs(dx) - dead) / 30); // 模拟量：推得越远跑得越快
+      activeBattle.touchDown = dy > 30; // 摇杆下拉+跳跃 = 下落穿台
       activeBattle.sendInput();
     });
     const joyEnd = (e) => {
@@ -812,6 +834,7 @@ export class BattleScene extends Phaser.Scene {
       if (activeBattle) {
         activeBattle.joyActive = false;
         activeBattle.touchMove = 0;
+        activeBattle.touchDown = false;
         activeBattle.sendInput(true);
         activeBattle.layout();
       }

@@ -16,7 +16,7 @@ const rand = (a, b) => a + Math.random() * (b - a);
 export function createBrain(difficulty = 'normal') {
   return {
     cfg: AI_DIFFICULTIES[difficulty] || AI_DIFFICULTIES.normal,
-    input: { move: 0, jump: false, dodge: false },
+    input: { move: 0, jump: false, dodge: false, down: false },
     nextThinkAt: rand(0.2, 0.6),   // 开局反应延迟
     nextSkillAt: rand(0.8, 1.6),   // 开局不立刻放技能
     nextBasicAt: rand(0.5, 1.0),   // 普攻连段节奏
@@ -90,7 +90,7 @@ function skillCandidates(match, p, target, brain) {
 
 function think(match, p, brain) {
   const cfg = brain.cfg, now = match.elapsed;
-  const input = { move: 0, jump: false, dodge: false };
+  const input = { move: 0, jump: false, dodge: false, down: false };
   const opponents = match.players.filter(t => t.alive && t.id !== p.id);
   const target = opponents.sort((a, b) =>
     Math.hypot(cx(a) - cx(p), cy(a) - cy(p)) - Math.hypot(cx(b) - cx(p), cy(b) - cy(p)))[0];
@@ -135,9 +135,13 @@ function think(match, p, brain) {
     input.move = dxSign;
   }
 
-  // 平台地形：目标在上方就跳上去追；目标在下方就往他方向走下平台
+  // 平台地形：单向平台可直接穿台上顶——目标在上方原地/斜跳穿台上去追；
+  // 目标在下方且站在单向平台上，用「下+跳」下落穿台下去追，不绕边不卡平台下。
   if (p.onGround) {
-    if (dy < -72 && Math.abs(perceivedDx) < 460 && Math.random() < 0.9) input.jump = true;
+    if (dy > 90 && p.support && !p.support.ground && Math.abs(perceivedDx) < 520 && Math.random() < 0.92) {
+      input.down = true; input.jump = true; input.move = Math.sign(perceivedDx) || input.move;
+    }
+    else if (dy < -72 && Math.abs(perceivedDx) < 460 && Math.random() < 0.9) input.jump = true;
     else if (input.move !== 0 && edgeAhead(match, p, input.move)) {
       // 前方悬空：目标在对面且不低太多就跳过去，否则停步别自杀
       if (Math.sign(cx(target) - cx(p)) === input.move && dy > -260 && Math.random() < 0.8) input.jump = true;
@@ -149,7 +153,8 @@ function think(match, p, brain) {
   } else if (!p.onGround && p.airJumpsLeft > 0 && p.stamina >= CONFIG.costs.doubleJumpStamina) {
     // 二段跳：一段跳到顶/开始下落后，目标还在上方就再跳一段上高台；
     // 跨大间隙或脚下无平台时二段跳保命。上升初期不浪费（vy 还很负时等一等）
-    const wantHigh = dy < -110 && Math.abs(perceivedDx) < 520 && p.vy > -140;
+    // 一段跳约193px可穿台上一层（层差约135），目标只高一层时不浪费二段跳
+    const wantHigh = dy < -195 && Math.abs(perceivedDx) < 520 && p.vy > -140;
     const wantSave = p.vy > 330 && !groundBelow(match, p, 210);
     if ((wantHigh && Math.random() < 0.92) || (wantSave && Math.random() < 0.85)) {
       input.jump = true;
@@ -175,7 +180,7 @@ function think(match, p, brain) {
   if (Math.random() < cfg.mistake) {
     if (Math.random() < 0.5) input.move = 0;
     else input.move = -input.move;
-    input.jump = false;
+    input.jump = false; input.down = false;
   }
   brain.input = input;
   return target;
@@ -193,6 +198,8 @@ export function updateBots(match, brains, inputs, castFn, basicFn) {
     // dodge 边沿触发脉冲一 tick；jump 需按住约 0.26s 才跳满高度（松键截断），
     // 二段跳必须先松开再按：想跳但键还按着时，先松开 50ms 再补按。
     if (brain.input.dodge) brain.input = { ...brain.input, dodge: false };
+    // 下落穿台是单 tick 脉冲：下+跳只发一 tick，避免穿台后跳跃键还按着误触二段跳
+    if (brain.input.down) { brain.input = { ...brain.input, down: false, jump: false }; brain.jumpHoldUntil = 0; brain.pendingJumpAt = 0; }
     if (brain.pendingJumpAt && now >= brain.pendingJumpAt) {
       brain.pendingJumpAt = 0;
       brain.input = { ...brain.input, jump: true };
@@ -215,7 +222,7 @@ export function updateBots(match, brains, inputs, castFn, basicFn) {
       // 边缘紧急回救不等思考周期：空中下坠且二段跳还在就立刻用
       if ((cx(p) < 380 || cx(p) > CONFIG.world.width - 380) && !brain.input.jump
         && !p.onGround && p.vy > 300 && p.airJumpsLeft > 0) {
-        brain.input = { move: Math.sign(CENTER_X - cx(p)) || 1, jump: true, dodge: false };
+        brain.input = { move: Math.sign(CENTER_X - cx(p)) || 1, jump: true, dodge: false, down: false };
         brain.jumpHoldUntil = now + 0.26;
       }
     }

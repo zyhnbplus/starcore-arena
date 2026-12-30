@@ -107,6 +107,7 @@ export function createMatch(roomPlayers, seed, winMode = 'default') {
       kills: 0, damageDealt: 0, dodgeUntil: 0, dodgeCdUntil: 0, prevInput: {},
       lastGroundedAt: -9, jumpBufferUntil: -9, jumpCutDone: true, wasOnGround: true,
       airJumpsLeft: 1, jumpDeniedNotified: false, // 二段跳：空中可再跳一次，落地重置
+      support: map.platforms[0], dropPlatform: null, dropUntil: -9, // 单向平台：当前承托平台 / 下落穿台忽略的平台
       basicCombo: 0, basicCdUntil: -9, basicComboUntil: -9, // 普攻连段状态
       loadout: rp.loadout,
     };
@@ -199,14 +200,14 @@ export function castSkill(match, playerId, slot) {
   if (skill.shape === 'self') {
     if (r.dash) { // 位移：分步移动并做平台碰撞截断
       const steps = 12, dx = (r.dash * p.facing) / steps;
-      for (let i = 0; i < steps; i++) { const nx = p.x + dx; if (collides(match, nx, p.y)) break; p.x = nx; }
+      for (let i = 0; i < steps; i++) { const nx = p.x + dx; if (collidesSolid(match, nx, p.y)) break; p.x = nx; }
     }
     if (r.leap) { p.vy = -r.leap; p.onGround = false; }
     for (const e of skill.effects) applyEffect(match, p, p, e, skill);
   } else if (skill.shape === 'rect') {
     const w = r.w || 110, h = r.h || 90;
     applyTo(hitEnemies(t => rectHit(t, cx + p.facing * w / 2, cy, w, h)));
-    if (r.dash) { const steps = 12, dx = (r.dash * p.facing) / steps; for (let i = 0; i < steps; i++) { const nx = p.x + dx; if (collides(match, nx, p.y)) break; p.x = nx; } }
+    if (r.dash) { const steps = 12, dx = (r.dash * p.facing) / steps; for (let i = 0; i < steps; i++) { const nx = p.x + dx; if (collidesSolid(match, nx, p.y)) break; p.x = nx; } }
   } else if (skill.shape === 'circle') {
     const ox = (r.offsetX || 0) * p.facing;
     applyTo(hitEnemies(t => circleHit(t, cx + ox, cy, r.r || 150)));
@@ -252,9 +253,11 @@ export function basicAttack(match, playerId) {
   return { ok: true, stage, hits };
 }
 
-function collides(match, x, y) {
+// 单向平台：普通平台只在下落落顶时承托（见 stepPlayer 的 Y 轴判定），
+// 上升/侧面/从下方顶头都不阻挡，一段跳可直接穿台上顶；只有地面是实心的。
+function collidesSolid(match, x, y) {
   const { w, h } = CONFIG.player;
-  return match.map.platforms.some(pl => x < pl.x + pl.w && x + w > pl.x && y < pl.y + pl.h && y + h > pl.y);
+  return match.map.platforms.some(pl => pl.ground && x < pl.x + pl.w && x + w > pl.x && y < pl.y + pl.h && y + h > pl.y);
 }
 
 function stepPlayer(match, p, input, dt) {
@@ -297,7 +300,19 @@ function stepPlayer(match, p, input, dt) {
   // 落地重置二段跳；走出边缘超过土狼时间后空中按跳直接用二段跳（只剩一次）。
   // 闪避/星跃/闪现/冲刺等位移技能不重置二段跳。体力不足时不触发，
   // 但保留缓冲（落地/体力回复后可补跳）并发 jumpDenied 事件给客户端反馈，不吞输入。
-  if (input?.jump && !p.prevInput.jump) { p.jumpBufferUntil = now + F.jumpBufferMs / 1000; p.jumpDeniedNotified = false; }
+  // 下落穿台：站在单向平台上按「下+跳跃」直接掉到下层（不耗体力、不耗二段跳）。
+  // 短暂忽略脚下这块平台，穿过去后恢复承托；地面实心不可穿。
+  if (input?.down && input?.jump && !p.prevInput.jump && p.onGround && p.support && !p.support.ground) {
+    p.dropPlatform = p.support;
+    p.dropUntil = now + 0.3;
+    p.support = null; p.onGround = false;
+    p.vy = Math.max(p.vy, 90);
+    p.jumpBufferUntil = -9; p.lastGroundedAt = -9; // 这次按键不算跳跃，土狼时间也不给
+    match.events.push({ type: 'dropThrough', playerId: p.id, x: p.x, y: p.y, facing: p.facing });
+  }
+  if (input?.jump && !p.prevInput.jump && !(input?.down && p.dropPlatform && now < p.dropUntil)) {
+    p.jumpBufferUntil = now + F.jumpBufferMs / 1000; p.jumpDeniedNotified = false;
+  }
   const canGroundJump = p.onGround || (now - p.lastGroundedAt) * 1000 <= F.coyoteMs;
   if (now <= p.jumpBufferUntil && canGroundJump) {
     if (p.stamina >= CONFIG.costs.jumpStamina) {
@@ -324,30 +339,48 @@ function stepPlayer(match, p, input, dt) {
   // 可变跳高：上升中松开跳跃键截断速度（短按小跳、长按大跳）
   if (!input?.jump && !p.jumpCutDone && p.vy < -180) { p.vy *= F.jumpCutMultiplier; p.jumpCutDone = true; }
   if (p.vy >= 0) p.jumpCutDone = true;
-  p.prevInput = { move, jump: !!input?.jump, dodge: !!input?.dodge };
+  p.prevInput = { move, jump: !!input?.jump, dodge: !!input?.dodge, down: !!input?.down };
   const vyBefore = p.vy;
 
   p.vy += CONFIG.gravity * dt;
   p.vy = Math.min(p.vy, 1400);
-  // X 轴
+  const PW = CONFIG.player.w, PH = CONFIG.player.h;
+  // X 轴：只有实心地面挡侧面，单向平台侧面直接穿过
   let nx = p.x + p.vx * dt;
-  if (collides(match, nx, p.y)) { // 贴边停下
+  if (collidesSolid(match, nx, p.y)) { // 贴边停下
     const step = Math.sign(p.vx) * 2;
-    while (!collides(match, p.x + step, p.y) && Math.abs(p.x - nx) > 2) p.x += step;
+    while (!collidesSolid(match, p.x + step, p.y) && Math.abs(p.x - nx) > 2) p.x += step;
     if (!dodging) p.vx = 0;
   } else p.x = nx;
-  // Y 轴
+  // Y 轴单向承托：下落中且本 tick 脚底跨过平台顶面才落顶站立；
+  // 上升穿台、侧面穿台、从下方顶头都不阻挡。跨越判定（上一 tick 脚底在顶面
+  // 上方/附近 -> 这一 tick 到达/越过顶面）保证高速下落不穿透、站立不抖。
+  const prevBottom = p.y + PH;
   let ny = p.y + p.vy * dt;
-  if (collides(match, p.x, ny)) {
-    if (p.vy > 0) { // 落地：对齐到平台顶（侧面/底面碰撞不算落地，不重置二段跳）
-      const pl = match.map.platforms.filter(q => p.x < q.x + q.w && p.x + CONFIG.player.w > q.x && ny + CONFIG.player.h > q.y && p.y + CONFIG.player.h <= q.y + 30)
-        .sort((a, b) => a.y - b.y)[0];
-      if (pl) { ny = pl.y - CONFIG.player.h; p.onGround = true; }
+  const newBottom = ny + PH;
+  p.onGround = false;
+  if (p.vy >= 0) {
+    const pl = match.map.platforms
+      .filter(q => p.x < q.x + q.w && p.x + PW > q.x
+        && prevBottom <= q.y + 10 && newBottom >= q.y
+        && !(q === p.dropPlatform && now < p.dropUntil))
+      .sort((a, b) => a.y - b.y)[0]; // 多块同时跨过时落最高的那块
+    if (pl) {
+      ny = pl.y - PH;
+      p.vy = 0; p.onGround = true; p.support = pl;
     }
-    p.vy = 0;
-    if (!collides(match, p.x, ny)) p.y = ny;
-  } else { p.y = ny; if (p.vy !== 0) p.onGround = false; }
-  if (p.vy === 0 && collides(match, p.x, p.y + 2)) p.onGround = true;
+  }
+  if (!p.onGround) {
+    p.support = null;
+    // 实心地面顶头/侧入兜底：上升撞地面底面停住（普通平台不挡）
+    if (collidesSolid(match, p.x, ny)) {
+      const g = match.map.platforms.find(q => q.ground);
+      if (p.vy < 0 && g && prevBottom - PH >= g.y + g.h - 12) { ny = g.y + g.h; p.vy = 0; }
+      else if (g && prevBottom <= g.y + 10) { ny = g.y - PH; p.vy = 0; p.onGround = true; p.support = g; }
+    }
+  }
+  p.y = ny;
+  if (p.dropPlatform && (now >= p.dropUntil || p.y > p.dropPlatform.y + p.dropPlatform.h)) p.dropPlatform = null;
 
   if (p.onGround && !p.wasOnGround) {
     match.events.push({ type: 'landed', playerId: p.id, x: p.x, y: p.y, impact: Math.round(Math.max(0, vyBefore)) });
@@ -365,7 +398,8 @@ function stepPlayer(match, p, input, dt) {
 function stepProjectiles(match, dt) {
   for (const pr of match.projectiles) {
     pr.x += pr.vx * dt; pr.y += pr.vy * dt; pr.life -= dt;
-    if (match.map.platforms.some(pl => pr.x > pl.x && pr.x < pl.x + pl.w && pr.y > pl.y && pr.y < pl.y + pl.h)) pr.life = 0;
+    // 投射物穿过单向平台，只被实心地面挡住（可从平台下方往上打）
+    if (match.map.platforms.some(pl => pl.ground && pr.x > pl.x && pr.x < pl.x + pl.w && pr.y > pl.y && pr.y < pl.y + pl.h)) pr.life = 0;
     const owner = match.players.find(x => x.id === pr.ownerId);
     for (const t of match.players) {
       if (!t.alive || t.id === pr.ownerId) continue;
@@ -417,7 +451,8 @@ export function snapshot(match) {
     players: match.players.map(p => ({
       id: p.id, name: p.name, color: p.color, seat: p.seat, isAI: p.isAI, difficulty: p.difficulty,
       x: Math.round(p.x), y: Math.round(p.y), vx: Math.round(p.vx), vy: Math.round(p.vy),
-      facing: p.facing, onGround: p.onGround, alive: p.alive, connected: p.connected,
+      facing: p.facing, onGround: p.onGround, onPlatform: !!(p.support && !p.support.ground),
+      alive: p.alive, connected: p.connected,
       hp: Math.round(p.hp), maxHp: p.maxHp, mp: Math.round(p.mp), maxMp: p.maxMp,
       stamina: Math.round(p.stamina), maxStamina: p.maxStamina,
       defense: Math.round(currentDefense(p)), speed: Math.round(currentSpeed(p)),
