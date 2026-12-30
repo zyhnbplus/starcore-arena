@@ -42,6 +42,10 @@ export class BattleScene extends Phaser.Scene {
     this.anims.create({ key: 'hero-attack', frames: this.anims.generateFrameNumbers('hero', { frames: [1, 2] }), frameRate: 12, repeat: 0 });
     this.anims.create({ key: 'hero-jump', frames: [{ key: 'hero', frame: 3 }], frameRate: 1 });
     this.anims.create({ key: 'hero-run', frames: this.anims.generateFrameNumbers('hero', { start: 4, end: 7 }), frameRate: 11, repeat: -1 });
+    // 普攻三段专属动作帧: 8横斩 9上挑 10下劈（技能保留 hero-attack 预备+挥出）
+    for (let stage = 1; stage <= 3; stage++) {
+      this.anims.create({ key: 'hero-basic' + stage, frames: [{ key: 'hero', frame: 7 + stage }], frameRate: 1 });
+    }
   }
   create() {
     activeBattle = this;
@@ -352,12 +356,21 @@ export class BattleScene extends Phaser.Scene {
         requestAnimationFrame(() => { vg.style.transition = 'opacity .45s'; vg.style.opacity = '0'; });
       }
     } else if (e.type === 'basicAttack') {
+      // 普攻专属动作帧（服务器事件带 stage，真人/AI 同路径）: 1横斩 2上挑 3下劈
+      const stage = Math.min(3, Math.max(1, e.stage || 1));
       const v = this.views.get(e.playerId);
-      if (v) { v.attackUntil = this.time.now + 320; v.state = 'attack'; v.spr.play('hero-attack', true); }
-      audio.sfx('swing', { stage: e.stage });
-      this.slashArc(e.x + (e.facing || 1) * 40, e.y, e.facing || 1,
-        e.stage === 3 ? 0xffd54f : 0x54f2ff, e.stage === 3);
-      if (e.stage === 3) this.ring(e.x + (e.facing || 1) * 66, e.y + 16, 58, 0xffd54f, 340, 5, 0.1);
+      if (v) {
+        v.attackUntil = this.time.now + (stage === 3 ? 430 : 310);
+        v.state = 'basic' + stage;
+        v.spr.play('hero-basic' + stage, true);
+        v.lungeAt = this.time.now; v.lungeDir = e.facing || 1; v.lungeStage = stage;
+      }
+      audio.sfx('swing', { stage });
+      // 剑弧与动作帧同步: 横斩平、 上挑高、 下劈低
+      const arcY = e.y + (stage === 2 ? -30 : stage === 3 ? 20 : 0);
+      this.slashArc(e.x + (e.facing || 1) * 40, arcY, e.facing || 1,
+        stage === 3 ? 0xffd54f : 0x54f2ff, stage === 3);
+      if (stage === 3) this.ring(e.x + (e.facing || 1) * 66, e.y + 16, 58, 0xffd54f, 340, 5, 0.1);
     } else if (e.type === 'skill') {
       const v = this.views.get(e.playerId);
       if (v) { v.attackUntil = this.time.now + 380; v.state = 'attack'; v.spr.play('hero-attack', true); }
@@ -772,7 +785,7 @@ export class BattleScene extends Phaser.Scene {
     const cont = this.add.container(p.x, p.y, [glow, shadow, aura, spr, status, name, barBg, bar]).setDepth(20);
     v = { cont, spr, bar, name, status, aura, seat, attackUntil: 0, hurtUntil: 0, squashUntil: 0, squashAmt: 0.12,
       stretchUntil: 0, punchUntil: 0, ghostAt: 0, auraKey: '', phase: Math.random() * 6.28, state: '',
-      flipUntil: 0, flipDir: 1 };
+      flipUntil: 0, flipDir: 1, lungeAt: 0, lungeDir: 1, lungeStage: 0 };
     this.views.set(p.id, v);
     return v;
   }
@@ -841,8 +854,18 @@ export class BattleScene extends Phaser.Scene {
       if (!attacking) this.setState(v, !p.onGround ? 'jump' : (moving ? 'run' : 'idle'));
       v.spr.setFlipX(p.facing < 0);
       let bob = 0, rot = 0, sx = 1, sy = 1;
-      if (attacking) rot = p.facing * 0.06;
-      else if (!p.onGround) rot = Phaser.Math.Clamp(p.vy / 2600, -0.16, 0.2) * p.facing;
+      if (attacking) {
+        // 普攻前冲感（纯表现层偏移/前倾，不改服务器位置）: 段数越高冲得越猛
+        const lungeProg = v.lungeAt ? (time - v.lungeAt) / 250 : 1;
+        if (lungeProg < 1) {
+          const amp = v.lungeStage === 3 ? 17 : v.lungeStage === 2 ? 12 : 10;
+          v.lungeX = v.lungeDir * Math.sin(lungeProg * Math.PI) * amp;
+          rot = v.lungeDir * (v.lungeStage === 2 ? -0.05 : 0.1) * Math.sin(lungeProg * Math.PI);
+        } else { v.lungeX = 0; rot = p.facing * 0.06; }
+      } else {
+        v.lungeX = 0;
+        if (!p.onGround) rot = Phaser.Math.Clamp(p.vy / 2600, -0.16, 0.2) * p.facing;
+      }
       if (time < v.flipUntil) { // 二段跳小翻滚：后仰一圈的倾斜弧线
         const prog = 1 - (v.flipUntil - time) / 380;
         rot += -v.flipDir * Math.sin(prog * Math.PI) * 0.85;
@@ -856,7 +879,7 @@ export class BattleScene extends Phaser.Scene {
       v.spr.y = 68 + bob;
       // 受击方向击退动画：沿伤害方向短暂偏移后回弹
       const hurtProg = v.hurtAt ? (time - v.hurtAt) / 190 : 1;
-      v.spr.x = 22 + (hurtProg < 1 ? (v.hurtDir || 0) * Math.sin(hurtProg * Math.PI) * 11 : 0);
+      v.spr.x = 22 + (v.lungeX || 0) + (hurtProg < 1 ? (v.hurtDir || 0) * Math.sin(hurtProg * Math.PI) * 11 : 0);
       v.spr.rotation = rot + (hurtProg < 1 ? (v.hurtDir || 0) * Math.sin(hurtProg * Math.PI) * 0.14 : 0);
       const baseScaleX = (SPRITE_H * 288 / 272) / 288, baseScaleY = SPRITE_H / 272;
       v.spr.setScale(baseScaleX * sx, baseScaleY * sy);
