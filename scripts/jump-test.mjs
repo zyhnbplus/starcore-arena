@@ -6,6 +6,7 @@ import { DEFAULT_LOADOUT } from '../shared/data/equipment.js';
 import { DEFAULT_SKILLS } from '../shared/data/skills.js';
 
 const DT = 1 / CONFIG.tickRate;
+const T = (sec) => Math.round(sec * CONFIG.tickRate); // 按秒换算 tick 数（tickRate 变化不影响测试时长）
 function makeMatch(seed = 42) {
   const m = createMatch([
     { id: 'a', name: '甲', color: '#fff', loadout: { ...DEFAULT_LOADOUT }, skills: [...DEFAULT_SKILLS] },

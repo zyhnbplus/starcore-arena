@@ -7,6 +7,7 @@ import { DEFAULT_LOADOUT } from '../shared/data/equipment.js';
 import { DEFAULT_SKILLS } from '../shared/data/skills.js';
 
 const DT = 1 / CONFIG.tickRate;
+const T = (sec) => Math.round(sec * CONFIG.tickRate); // 按秒换算 tick 数（tickRate 变化不影响测试时长）
 function makeMatch(loadoutA = { ...DEFAULT_LOADOUT }, extraB = {}) {
   const m = createMatch([
     { id: 'a', name: '甲', color: '#fff', loadout: loadoutA, skills: [...DEFAULT_SKILLS] },
@@ -80,7 +81,7 @@ const advance = (m, sec) => { for (let i = 0; i < Math.round(sec / DT); i++) ste
   const brains = new Map([['b', createBrain('hard')]]);
   const inputs = new Map();
   const hp0 = a.hp;
-  for (let i = 0; i < 30 * 6 && a.hp === hp0; i++) {
+  for (let i = 0; i < T(6) && a.hp === hp0; i++) {
     // 保持贴身距离（模拟甲站桩），只验证 AI 主动普攻
     b.x = a.x + 70; b.y = a.y; b.vx = 0; b.facing = -1;
     updateBots(m, brains, inputs, () => ({ ok: false }), (id) => basicAttack(m, id));

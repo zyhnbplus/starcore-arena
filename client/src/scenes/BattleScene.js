@@ -4,6 +4,8 @@ import { net } from '../net.js';
 import { viewport } from '../viewport.js';
 import { audio } from '../audio.js';
 import { SKILLS, SKILL_BY_ID } from '/shared/data/skills.js';
+import { CONFIG } from '/shared/data/config.js';
+import { stepMovement } from '/shared/movement.js';
 
 const SEAT_TINTS = [0xffffff, 0xffc0ae, 0xbdf5c9, 0xdcc2ff];
 const SEAT_COLORS = ['#7ce7ff', '#ffab7a', '#9dffb0', '#d3a6ff'];
@@ -66,7 +68,10 @@ export class BattleScene extends Phaser.Scene {
     this.lastSentAt = 0; this.ended = false; this.castBuffer = null;
     this.fpsEma = 60; this.qualityCheckAt = 0; this.goodChecks = 0; // 2高 1中 0低
     this.quality = (window.matchMedia && matchMedia('(pointer:coarse)').matches) ? 1 : 2;
-    this.selfPos = null; // 本地角色平滑位置（用最新快照快速跟随，不吃插值延迟）
+    this.pred = null; // 本地玩家客户端预测状态（与服务器共用 shared/movement.js 物理）
+    this.predOffset = { x: 0, y: 0 }; // 校正误差平滑偏移（渐进衰减，不瞬移）
+    this.predErr = 0; this.inputSeq = 0; this.inputHistory = []; this.lastAck = 0;
+    this.sendTimer = null; this.predFxAt = { jump2: 0, land: 0 };
     this.predBasic = { stage: 0, cdUntil: 0, comboUntil: 0, at: 0 }; // 普攻本地预测
     this.predCastAt = 0; this.predJumpAt = 0; this.btnCache = null;
     this.hudAt = 0; this.btnAt = 0; this.hudCache = ''; this.selfCache = '';
@@ -119,6 +124,7 @@ export class BattleScene extends Phaser.Scene {
     this._onViewport = () => this.layout();
     viewport.listeners.push(this._onViewport);
     this._offs = [
+      net.on('snapshot', (snap) => this.reconcile(snap)),
       net.on('events', (evs) => evs.forEach(e => this.onEvent(e))),
       net.on('matchEnd', (r) => this.onMatchEnd(r)),
     ];
@@ -134,7 +140,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.tweens) this.tweens.timeScale = 1;
     viewport.listeners = viewport.listeners.filter(f => f !== this._onViewport);
     (this._offs || []).forEach(off => off());
-    clearTimeout(this.jumpReleaseTimer); clearTimeout(this.dodgeReleaseTimer);
+    clearTimeout(this.jumpReleaseTimer); clearTimeout(this.dodgeReleaseTimer); clearTimeout(this.sendTimer);
     if (activeBattle === this) activeBattle = null;
   }
   onMatchEnd(r) {
@@ -464,7 +470,9 @@ export class BattleScene extends Phaser.Scene {
         audio.sfx(e.stage === 2 ? 'doubleJump' : 'jump');
       }
       const v = this.views.get(e.playerId);
-      if (v) {
+      const predShown = e.playerId === net.playerId && e.stage === 2
+        && performance.now() - this.predFxAt.jump2 < 450;
+      if (v && !predShown) {
         v.stretchUntil = this.time.now + 160;
         if (e.stage === 2) {
           // 二段跳：脚下星环扩散 + 残影 + 小翻滚，跳跃动画帧复用
@@ -489,7 +497,8 @@ export class BattleScene extends Phaser.Scene {
     } else if (e.type === 'landed') {
       if (e.playerId === net.playerId && e.impact > 260) audio.sfx('land');
       const v = this.views.get(e.playerId);
-      if (v) {
+      const predShown = e.playerId === net.playerId && performance.now() - this.predFxAt.land < 450;
+      if (v && !predShown) {
         v.squashUntil = this.time.now + (e.impact > 700 ? 220 : 150);
         v.squashAmt = e.impact > 700 ? 0.2 : 0.12;
         if (e.impact > 420) this.burst(cx(v), v.cont.y + 66, 'white', e.impact > 800 ? 12 : 7);
@@ -661,19 +670,125 @@ export class BattleScene extends Phaser.Scene {
     }
   }
   // ===== 输入：DOM 多点触控 + 键盘 =====
+  liveInput() {
+    return {
+      move: this.keyMove || this.touchMove,
+      jump: this.inputState.jump, dodge: this.inputState.dodge,
+      down: !!(this.keyDown || this.touchDown),
+    };
+  }
   sendInput(force = false) {
     const now = performance.now();
-    const move = this.keyMove || this.touchMove;
-    const down = !!(this.keyDown || this.touchDown);
-    if (down !== this.inputState.down) force = true; // 下拉状态变化立即发（下落穿台要跟手）
+    const input = this.liveInput();
+    this.inputState.move = input.move; this.inputState.down = input.down;
+    if (input.down !== this.lastSentDown) force = true; // 下拉状态变化立即发（下落穿台要跟手）
     if (!force) {
-      if (now - this.lastSentAt < 8) return;               // 合并高频 pointermove
-      if (Math.abs(move - (this.lastSentMove ?? 0)) < 0.04) return; // 没变化不发
+      const changed = Math.abs(input.move - (this.lastSentMove ?? 0)) >= 0.02;
+      if (!changed) return;
+      if (now - this.lastSentAt < 8) {
+        // 合并高频 pointermove，但尾随补发最后值，避免摇杆停在中间值不发
+        if (!this.sendTimer) this.sendTimer = setTimeout(() => { this.sendTimer = null; this.sendInput(true); }, 8);
+        return;
+      }
     }
-    this.lastSentAt = now; this.lastSentMove = move;
-    this.inputState.move = move;
-    this.inputState.down = down;
-    net.send('input', this.inputState);
+    clearTimeout(this.sendTimer); this.sendTimer = null;
+    this.lastSentAt = now; this.lastSentMove = input.move; this.lastSentDown = input.down;
+    const seq = ++this.inputSeq;
+    this.inputHistory.push({ seq, t: now, input: { ...input } });
+    while (this.inputHistory.length > 240) this.inputHistory.shift();
+    net.send('input', { ...input, seq });
+  }
+  // ===== 本地玩家客户端预测 =====
+  // 与服务器共用 shared/movement.js 物理：输入按下当帧就动，不等快照回包；
+  // 快照回来按 ack 输入序号回放到当前，误差用偏移量渐进衰减融合（不橡皮筋瞬移）。
+  // 伤害/技能/胜负判定仍完全服务器权威，预测只影响本地角色的渲染位置与动画。
+  supportPlatform(x, y) {
+    const bottom = y + CONFIG.player.h;
+    return net.map.platforms.find(pl => Math.abs(bottom - pl.y) <= 12 && x < pl.x + pl.w && x + CONFIG.player.w > pl.x) || null;
+  }
+  initPred(me, snap) {
+    this.pred = {
+      id: me.id, x: me.x, y: me.y, vx: me.vx, vy: me.vy, facing: me.facing,
+      onGround: me.onGround, stamina: me.stamina, maxStamina: me.maxStamina,
+      airJumpsLeft: me.airJumpsLeft ?? 1, t: snap.elapsed,
+      support: me.onGround ? this.supportPlatform(me.x, me.y) : null,
+      dropPlatform: null, dropUntil: -9,
+      dodgeUntil: me.dodging ? snap.elapsed + 0.12 : -9, dodgeCdUntil: -9,
+      lastGroundedAt: me.onGround ? snap.elapsed : -9,
+      jumpBufferUntil: -9, jumpCutDone: true, jumpDeniedNotified: false,
+      wasOnGround: me.onGround, prevInput: { ...this.liveInput() },
+    };
+    this.predOffset = { x: 0, y: 0 };
+    this.lastAck = me.ack || 0;
+  }
+  stepPred(dtMs, input, collectFx = true) {
+    const pred = this.pred; if (!pred) return;
+    const me = net.snapshot?.players.find(x => x.id === net.playerId);
+    const speed = me?.speed || CONFIG.base.speed;
+    let remain = Math.min(50, Math.max(0, dtMs)) / 1000;
+    const events = collectFx ? [] : null;
+    while (remain > 0) {
+      const dt = Math.min(remain, 1 / 120); // 细步长积分，位移逐帧连续
+      pred.stamina = Math.min(pred.maxStamina, pred.stamina + CONFIG.regen.staminaPerSec * dt);
+      stepMovement(pred, input, dt, { platforms: net.map.platforms, now: pred.t, speed, events });
+      pred.t += dt; remain -= dt;
+    }
+    if (events) for (const e of events) {
+      const v = this.views.get(net.playerId);
+      if (!v) break;
+      if (e.type === 'jump' && e.stage === 2) { // 二段跳表现即时触发，服务器事件回来不重复
+        this.predFxAt.jump2 = performance.now();
+        v.flipUntil = this.time.now + 380; v.flipDir = e.facing || 1;
+        this.ring(pred.x + 22, pred.y + 68, 56, 0x54f2ff, 420, 5, 0.1);
+        this.spawnGhost(v, 0x54f2ff);
+      } else if (e.type === 'landed' && e.impact > 260) {
+        this.predFxAt.land = performance.now();
+        v.squashUntil = this.time.now + (e.impact > 700 ? 220 : 150);
+        v.squashAmt = e.impact > 700 ? 0.2 : 0.12;
+      }
+    }
+  }
+  reconcile(snap) {
+    const me = snap?.players.find(x => x.id === net.playerId);
+    if (!me || !net.map) return;
+    if (!me.alive) { this.pred = null; this.predOffset = { x: 0, y: 0 }; return; }
+    if (!this.pred) { this.initPred(me, snap); return; }
+    const ack = me.ack || 0;
+    if (ack < this.lastAck) return;
+    const renderX = this.pred.x + this.predOffset.x;
+    const renderY = this.pred.y + this.predOffset.y;
+    const prevPredX = this.pred.x, prevPredY = this.pred.y;
+    // 回退到服务器权威状态，再回放 ack 之后未确认的输入段到当前时刻
+    const keepDodgeCd = this.pred.dodgeCdUntil;
+    this.initPred(me, snap);
+    this.pred.dodgeCdUntil = Math.max(keepDodgeCd, this.pred.dodgeCdUntil);
+    const acked = this.inputHistory.filter(h => h.seq <= ack).at(-1);
+    if (acked) this.pred.prevInput = { ...acked.input };
+    const now = performance.now();
+    // 单程延迟估计：ack 输入往返时间取近期最小值（扣半个 tick 等待），
+    // 快照状态对应约 now-oneWay 时刻，只回放这一小段，避免按发送时刻回放导致预测过冲。
+    if (acked && ack > (this.rttAckSeen || 0)) {
+      this.rttAckSeen = ack;
+      const rtt = now - acked.t;
+      this.rttMin = this.rttMin == null ? rtt : Math.min(rtt, this.rttMin + 2);
+    }
+    const oneWay = Math.max(0, Math.min(120, ((this.rttMin ?? 22) - 11) / 2));
+    const pending = this.inputHistory.filter(h => h.seq > ack);
+    // 从快照时刻回放到现在：每个时刻生效的输入 = 发送时刻+oneWay 已到达服务器的最新一段
+    let cursor = now - oneWay;
+    while (cursor < now) {
+      const stepMs = Math.min(4, now - cursor);
+      let active = acked?.input || this.liveInput();
+      for (const h of pending) if (h.t + oneWay <= cursor) active = h.input;
+      this.stepPred(stepMs, active, false);
+      cursor += stepMs;
+    }
+    this.inputHistory = this.inputHistory.filter(h => h.seq > ack - 1);
+    this.lastAck = ack;
+    this.predErr = Math.hypot(this.pred.x - prevPredX, this.pred.y - prevPredY);
+    // 误差融合：渲染位置不跳变，偏移量在 update 里指数衰减；大位移（闪现/击飞）直接吸附
+    const ox = renderX - this.pred.x, oy = renderY - this.pred.y;
+    this.predOffset = Math.hypot(ox, oy) > 160 ? { x: 0, y: 0 } : { x: ox, y: oy };
   }
   setJump(held) {
     const want = held;
@@ -838,9 +953,10 @@ export class BattleScene extends Phaser.Scene {
       const len = Math.hypot(dx, dy), max = 52;
       if (len > max) { dx = dx / len * max; dy = dy / len * max; }
       knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
-      const dead = 9;
+      const dead = 7;
+      const norm = Math.min(1, Math.max(0, (Math.abs(dx) - dead) / 38));
       activeBattle.touchMove = Math.abs(dx) < dead ? 0
-        : Math.sign(dx) * Math.min(1, (Math.abs(dx) - dead) / 30); // 模拟量：推得越远跑得越快
+        : Math.sign(dx) * Math.pow(norm, 1.12); // 模拟量曲线：轻推精细慢走，重推满速
       activeBattle.touchDown = dy > 30; // 摇杆下拉+跳跃 = 下落穿台
       activeBattle.sendInput();
     });
@@ -1046,40 +1162,44 @@ export class BattleScene extends Phaser.Scene {
         if (++this.goodChecks >= 3) { this.quality++; this.goodChecks = 0; }
       } else this.goodChecks = 0;
     }
-    // 输入心跳（按住期间持续同步，防丢包卡键）
-    if (time - this.lastSentAt > 50 && (this.inputState.move !== 0 || this.inputState.jump || this.inputState.dodge)) this.sendInput(true);
+    // 输入心跳（50ms 同步，防丢包卡键 + 让服务器 ack 持续推进预测校正）
+    if (time - this.lastSentAt > 50) this.sendInput(true);
     // 技能缓冲到期释放
     if (this.castBuffer && performance.now() >= this.castBuffer.at) {
       const slot = this.castBuffer.slot; this.castBuffer = null;
       net.call('skill', { slot });
     }
     const latest = net.snapshot; if (!latest) return;
-    // 插值渲染（远程玩家）：延迟约 1.7 个快照间隔，夹在 45~100ms（旧值 66~150 太拖手感）
-    const delay = Math.max(45, Math.min(100, net.snapIntervalEma * 1.7));
+    // 插值渲染（远程玩家）：延迟约 1.55 个快照间隔，夹在 34~90ms；迟到时 net.sample 外推不冻结
+    const delay = Math.max(34, Math.min(90, net.snapIntervalEma * 1.55));
     const snap = net.sample(performance.now() - delay) || latest;
     if (this.bg && this.quality > 0 && this.camCenter) { // 低画质背景静止，省全屏重绘位移
       // 视差偏移除以 zoom 补偿（scrollFactor=0 对象仍受 zoom 影响）
       this.bg.x = this.bgW / 2 - (this.camCenter.x - 1200) * 0.055 / this.zoom;
       this.bg.y = this.bgH / 2 - (this.camCenter.y - 450) * 0.04 / this.zoom;
     }
-    for (const p of snap.players) {
+    // 本地预测：当帧输入当帧移动（与服务器同一套物理），校正偏移渐进衰减融合
+    const meLatest = latest.players.find(x => x.id === net.playerId);
+    if (meLatest?.alive && !this.pred) this.initPred(meLatest, latest);
+    if (this.pred && meLatest?.alive) {
+      this.stepPred(delta, this.liveInput());
+      const decay = Math.exp(-Math.max(1, delta) / 180); // 慢衰减：校正融合不产生速度脉动
+      this.predOffset.x *= decay; this.predOffset.y *= decay;
+      if (Math.abs(this.predOffset.x) < 0.05) this.predOffset.x = 0;
+      if (Math.abs(this.predOffset.y) < 0.05) this.predOffset.y = 0;
+    }
+    for (let p of snap.players) {
       const v = this.playerView(p);
-      if (p.id === net.playerId) {
-        // 本地角色不吃插值延迟：以最新快照为目标快速平滑跟随（约 28ms 时间常数），
-        // 操作反馈立刻可见；瞬移/复活大位移直接吸附。
-        const lp = latest.players.find(x => x.id === p.id) || p;
-        if (!this.selfPos || Math.abs(lp.x - this.selfPos.x) > 200 || Math.abs(lp.y - this.selfPos.y) > 240) {
-          this.selfPos = { x: lp.x, y: lp.y };
-        } else {
-          const a = 1 - Math.exp(-Math.max(1, delta) / 28);
-          this.selfPos.x += (lp.x - this.selfPos.x) * a;
-          this.selfPos.y += (lp.y - this.selfPos.y) * a;
-        }
-        v.cont.x = this.selfPos.x; v.cont.y = this.selfPos.y;
+      if (p.id === net.playerId && this.pred) {
+        v.cont.x = this.pred.x + this.predOffset.x;
+        v.cont.y = this.pred.y + this.predOffset.y;
+        // 动画状态跟预测走（朝向/速度/空中），按下立刻有反应
+        p = { ...p, vx: this.pred.vx, vy: this.pred.vy, facing: this.pred.facing, onGround: this.pred.onGround };
       } else { v.cont.x = p.x; v.cont.y = p.y; }
       const moving = Math.abs(p.vx) > 35;
       const attacking = time < v.attackUntil;
       if (!attacking) this.setState(v, !p.onGround ? 'jump' : (moving ? 'run' : 'idle'));
+      if (v.state === 'run') v.spr.anims.timeScale = Phaser.Math.Clamp(Math.abs(p.vx) / 200, 0.55, 1.7);
       v.spr.setFlipX(p.facing < 0);
       let bob = 0, rot = 0, sx = 1, sy = 1;
       if (attacking) {
@@ -1123,12 +1243,22 @@ export class BattleScene extends Phaser.Scene {
         // 相机中心平滑跟随 + 按 zoom 可见范围钳制（不露黑边）
         const cam = this.cameras.main;
         const viewW = cam.width / this.zoom, viewH = cam.height / this.zoom;
-        const tx = Phaser.Math.Clamp(v.cont.x + 22, viewW / 2, Math.max(viewW / 2, this.mapW - viewW / 2));
-        const ty = Phaser.Math.Clamp(Math.min(620, v.cont.y + 60), viewH / 2, Math.max(viewH / 2, this.mapH - viewH / 2));
+        // 前瞻：朝移动方向多看一点；软死区：小幅移动相机少动，消除跟随抖动感
+        const lookX = Phaser.Math.Clamp((this.pred?.vx ?? p.vx) * 0.14, -72, 72);
+        let tx = v.cont.x + 22 + lookX;
+        let ty = Math.min(620, v.cont.y + 60);
+        if (this.camCenter) {
+          const dx = tx - this.camCenter.x, dy = ty - this.camCenter.y;
+          if (Math.abs(dx) < 36) tx = this.camCenter.x + dx * 0.3;
+          if (Math.abs(dy) < 28) ty = this.camCenter.y + dy * 0.3;
+        }
+        tx = Phaser.Math.Clamp(tx, viewW / 2, Math.max(viewW / 2, this.mapW - viewW / 2));
+        ty = Phaser.Math.Clamp(ty, viewH / 2, Math.max(viewH / 2, this.mapH - viewH / 2));
         if (!this.camCenter) this.camCenter = { x: tx, y: ty };
-        const ca = 1 - Math.exp(-Math.max(1, delta) / 90); // 帧率无关的相机跟随
-        this.camCenter.x += (tx - this.camCenter.x) * ca;
-        this.camCenter.y += (ty - this.camCenter.y) * ca;
+        const cax = 1 - Math.exp(-Math.max(1, delta) / 65);  // 帧率无关，横轴跟手
+        const cay = 1 - Math.exp(-Math.max(1, delta) / 105); // 纵轴更稳，跳跃不晃
+        this.camCenter.x += (tx - this.camCenter.x) * cax;
+        this.camCenter.y += (ty - this.camCenter.y) * cay;
         cam.centerOn(this.camCenter.x, this.camCenter.y);
       }
     }

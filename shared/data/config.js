@@ -1,6 +1,6 @@
 // 前后端共用配置
 export const CONFIG = {
-  tickRate: 30,               // 服务端 tick Hz
+  tickRate: 45,               // 服务端 tick/快照 Hz（30→45：远程插值与判定更细；CPU 可忽略，带宽约 90KB/s/人）
   matchDurationSec: 180,
   killTarget: 3,
   world: { width: 2400, height: 900, killY: 1050, killXMargin: 220 },
@@ -26,10 +26,10 @@ export const CONFIG = {
     jumpBufferMs: 160,    // 落地前提前按跳不吞输入
     jumpCutMultiplier: 0.52, // 松开跳跃键提前截断上升（可变跳高，只作用当前一段）
     doubleJumpMultiplier: 0.85, // 二段跳跳跃力 = 一段的 85%（约 646px/s）
-    groundAccel: 3000,    // 地面加速度 px/s^2（起步顺滑不瞬移）
-    groundDecel: 3400,    // 地面减速度
-    airAccel: 1500,       // 空中加速度（保留惯性与击退）
-    turnBoost: 1.7,       // 反向移动时加速倍率（转向跟手）
+    groundAccel: 3600,    // 地面加速度 px/s^2（起步顺滑不瞬移）
+    groundDecel: 4300,    // 地面减速度
+    airAccel: 1950,       // 空中加速度（保留惯性与击退）
+    turnBoost: 1.9,       // 反向移动时加速倍率（转向跟手）
   },
   winModes: [
     { id: 'default', name: '默认：淘汰 + 3击杀 + 时间到血量胜' },

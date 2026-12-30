@@ -162,7 +162,7 @@ export class Room {
     return { ok: true };
   }
   handleInput(id, input) {
-    this.inputs.set(id, { move: Math.max(-1, Math.min(1, Number(input?.move) || 0)), jump: !!input?.jump, dodge: !!input?.dodge, down: !!input?.down });
+    this.inputs.set(id, { move: Math.max(-1, Math.min(1, Number(input?.move) || 0)), jump: !!input?.jump, dodge: !!input?.dodge, down: !!input?.down, seq: Number.isFinite(input?.seq) ? input.seq : 0 });
   }
   handleSkill(id, slot) {
     if (this.phase !== 'battle' || !this.match) return { ok: false, error: '未在战斗中' };
