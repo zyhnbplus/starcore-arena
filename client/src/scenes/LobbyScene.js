@@ -41,7 +41,7 @@ export class LobbyScene extends Phaser.Scene {
         <button id="join" class="ghost">加入房间</button></div>
         <div id="msg"></div>
       </div>
-      <div class="card" style="font-size:13px;color:#aebcf2">📱 手机点右上角「⛶ 全屏」体验最佳（横屏、无浏览器栏遮挡）。操作：左下摇杆移动（推得越远跑得越快），右下大圆为攻击（技能1），旁边跳跃/闪避，上排技能2-4，可多指同时按；桌面 A/D 移动、空格跳、Shift 闪避、J/K/L/U 技能。初始属性人人一致，装备含正负词条。</div>`;
+      <div class="card" style="font-size:13px;color:#aebcf2">📱 手机点右上角「⛶ 全屏」体验最佳（横屏、无浏览器栏遮挡）。操作：左下摇杆移动（推得越远跑得越快），右下大圆为攻击（技能1），旁边跳跃/闪避，上排技能2-4，可多指同时按；桌面 A/D 移动、空格跳、Shift 闪避、J/K/L/U 技能。空中再按一次跳跃=二段跳，平台长按一段跳就能上去。初始属性人人一致，装备含正负词条。</div>`;
     const name = () => this.el.querySelector('#name').value.trim() || '玩家';
     const msg = (t) => { this.el.querySelector('#msg').textContent = t; };
     this.el.querySelector('#create').onclick = async () => {

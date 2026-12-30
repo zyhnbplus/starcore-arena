@@ -8,22 +8,79 @@ export function seededRng(seed) {
   return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 }
 
-// 种子生成地图：地面（中间）+ 5-8 平台不重叠，高度差 <=150（可跳 ~192）
-export function generateMap(seed) {
-  const rng = seededRng(seed);
-  const W = CONFIG.world.width;
-  const platforms = [{ x: 350, y: 800, w: 1700, h: 40, ground: true }];
-  const count = 5 + Math.floor(rng() * 4); // 5-8
-  let guard = 0;
-  while (platforms.length < count + 1 && guard++ < 300) {
-    const w = 220 + rng() * 260, x = 120 + rng() * (W - 240 - w);
-    const y = 300 + rng() * 380;
-    const p = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: 24 };
-    const overlap = platforms.some(q => !(p.x + p.w + 30 < q.x || q.x + q.w + 30 < p.x || p.y + p.h + 90 < q.y || q.y + q.h + 90 < p.y));
-    // 保证至少与某个已有平台高度差可跳且水平可达
-    const reachable = platforms.some(q => Math.abs(q.y - p.y) <= 300 && Math.abs((q.x + q.w / 2) - (p.x + p.w / 2)) < 900);
-    if (!overlap && reachable) platforms.push(p);
+// 一段跳最大高度 = v^2/(2g) ≈ 192px；平台层间高差控制在其 85%（≈163px）以内，
+// 实际生成目标 ≤155px，长按一段跳即可上台，二段跳只作容错/跨大间隙。
+export const SINGLE_JUMP_HEIGHT = CONFIG.jumpVelocity ** 2 / (2 * CONFIG.gravity);
+export const MAX_PLATFORM_RISE = Math.floor(SINGLE_JUMP_HEIGHT * 0.85); // 163
+const platformGap = (a, b) => Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
+// 从 a 一段跳（或下落）能否到达 b：上升高差 ≤163，水平间隙按上升/下落分别限幅
+// （最慢配装移速约 110~150，跳跃滞空约 1s，间隙上限留足余量）
+export function canSingleJump(a, b) {
+  const rise = a.y - b.y; // >0 表示 b 更高
+  if (rise > MAX_PLATFORM_RISE) return false;
+  return platformGap(a, b) <= (rise > 0 ? 170 : 260);
+}
+// 连通校验：从地面出发一段跳可达全部平台才算合格
+export function validateMapReachability(map) {
+  const seen = new Set([0]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    map.platforms.forEach((b, i) => {
+      if (seen.has(i)) return;
+      for (const j of seen) if (canSingleJump(map.platforms[j], b)) { seen.add(i); changed = true; break; }
+    });
   }
+  const unreachable = map.platforms.map((_, i) => i).filter(i => !seen.has(i));
+  return { ok: unreachable.length === 0, unreachable };
+}
+
+// 种子生成地图：地面 + 5-8 平台，分三层（y≈660/525/390，层差≈135）自下而上生成，
+// 上层平台锚定在下层平台附近，保证每层一段跳可达；生成后连通校验，不合格换子种子重生成。
+export function generateMap(seed) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const map = buildMap(seed + attempt * 7919, seed);
+    if (validateMapReachability(map).ok) return map;
+  }
+  return buildMap(seed, seed); // 理论上到不了：分层构造本身保证可达
+}
+function buildMap(rngSeed, seed) {
+  const rng = seededRng(rngSeed);
+  const W = CONFIG.world.width;
+  const ground = { x: 350, y: 800, w: 1700, h: 40, ground: true };
+  const platforms = [ground];
+  const count = 5 + Math.floor(rng() * 4); // 5-8
+  const patterns = { 5: [2, 2, 1], 6: [[2, 2, 2], [3, 2, 1]], 7: [3, 2, 2], 8: [3, 3, 2] };
+  const tiers = Array.isArray(patterns[count][0]) ? patterns[count][Math.floor(rng() * 2)] : patterns[count];
+  const tierY = [660, 525, 390];
+  let lower = [ground];
+  tiers.forEach((n, tier) => {
+    const placed = [];
+    for (let i = 0; i < n; i++) {
+      let p = null;
+      for (let tries = 0; tries < 60 && !p; tries++) {
+        const w = Math.round(240 + rng() * 180);
+        let x;
+        if (tier === 0) {
+          // 第一层按分区铺开，保证左右都有落点
+          const zoneW = (W - 240) / n;
+          x = 120 + i * zoneW + rng() * Math.max(10, zoneW - w);
+        } else {
+          // 上层锚定下层平台：中心偏移 ≤360，水平间隙基本为 0
+          const parent = lower[(i + Math.floor(rng() * lower.length)) % lower.length];
+          const offset = (120 + rng() * 240) * (rng() < 0.5 ? -1 : 1);
+          x = parent.x + parent.w / 2 + offset - w / 2;
+        }
+        x = Math.round(Math.max(100, Math.min(W - 100 - w, x)));
+        const y = Math.round(tierY[tier] + (rng() * 20 - 10));
+        const cand = { x, y, w, h: 24 };
+        const overlap = platforms.some(q => !(cand.x + cand.w + 30 < q.x || q.x + q.w + 30 < cand.x || cand.y + cand.h + 90 < q.y || q.y + q.h + 90 < cand.y));
+        if (!overlap && lower.some(q => canSingleJump(q, cand))) p = cand;
+      }
+      if (p) { platforms.push(p); placed.push(p); }
+    }
+    if (placed.length) lower = placed;
+  });
   const spawns = [
     { x: 520, y: 800 - CONFIG.player.h }, { x: 1820, y: 800 - CONFIG.player.h },
     { x: 900, y: 800 - CONFIG.player.h }, { x: 1450, y: 800 - CONFIG.player.h },
@@ -49,6 +106,7 @@ export function createMatch(roomPlayers, seed, winMode = 'default') {
       effects: [], alive: true, connected: true,
       kills: 0, damageDealt: 0, dodgeUntil: 0, dodgeCdUntil: 0, prevInput: {},
       lastGroundedAt: -9, jumpBufferUntil: -9, jumpCutDone: true, wasOnGround: true,
+      airJumpsLeft: 1, jumpDeniedNotified: false, // 二段跳：空中可再跳一次，落地重置
       loadout: rp.loadout,
     };
   });
@@ -202,14 +260,34 @@ function stepPlayer(match, p, input, dt) {
     const dv = targetVx - p.vx, maxDv = accel * dt;
     p.vx += clamp(dv, -maxDv, maxDv);
   }
-  // 跳跃：输入缓冲 + 土狼时间（短按/提前按/边缘按都不吞）
-  if (input?.jump && !p.prevInput.jump) p.jumpBufferUntil = now + F.jumpBufferMs / 1000;
-  const canJump = p.onGround || (now - p.lastGroundedAt) * 1000 <= F.coyoteMs;
-  if (now <= p.jumpBufferUntil && canJump && p.stamina >= CONFIG.costs.jumpStamina) {
-    p.stamina -= CONFIG.costs.jumpStamina;
-    p.vy = -CONFIG.jumpVelocity; p.onGround = false;
-    p.jumpBufferUntil = -9; p.lastGroundedAt = -9; p.jumpCutDone = false;
-    match.events.push({ type: 'jump', playerId: p.id, x: p.x, y: p.y });
+  // 跳跃：输入缓冲 + 土狼时间（短按/提前按/边缘按都不吞）+ 二段跳。
+  // 规则：地面/土狼时间内按 = 一段跳（耗20体力）；空中再按 = 二段跳（85%跳跃力，耗15体力），
+  // 落地重置二段跳；走出边缘超过土狼时间后空中按跳直接用二段跳（只剩一次）。
+  // 闪避/星跃/闪现/冲刺等位移技能不重置二段跳。体力不足时不触发，
+  // 但保留缓冲（落地/体力回复后可补跳）并发 jumpDenied 事件给客户端反馈，不吞输入。
+  if (input?.jump && !p.prevInput.jump) { p.jumpBufferUntil = now + F.jumpBufferMs / 1000; p.jumpDeniedNotified = false; }
+  const canGroundJump = p.onGround || (now - p.lastGroundedAt) * 1000 <= F.coyoteMs;
+  if (now <= p.jumpBufferUntil && canGroundJump) {
+    if (p.stamina >= CONFIG.costs.jumpStamina) {
+      p.stamina -= CONFIG.costs.jumpStamina;
+      p.vy = -CONFIG.jumpVelocity; p.onGround = false;
+      p.jumpBufferUntil = -9; p.lastGroundedAt = -9; p.jumpCutDone = false;
+      match.events.push({ type: 'jump', playerId: p.id, x: p.x, y: p.y, stage: 1, facing: p.facing });
+    } else if (!p.jumpDeniedNotified) {
+      p.jumpDeniedNotified = true;
+      match.events.push({ type: 'jumpDenied', playerId: p.id, x: p.x, y: p.y, stage: 1 });
+    }
+  } else if (now <= p.jumpBufferUntil && !p.onGround && p.airJumpsLeft > 0) {
+    if (p.stamina >= CONFIG.costs.doubleJumpStamina) {
+      p.stamina -= CONFIG.costs.doubleJumpStamina;
+      p.airJumpsLeft -= 1;
+      p.vy = -CONFIG.jumpVelocity * F.doubleJumpMultiplier; p.onGround = false;
+      p.jumpBufferUntil = -9; p.jumpCutDone = false; // 松键截断只作用这一段
+      match.events.push({ type: 'jump', playerId: p.id, x: p.x, y: p.y, stage: 2, doubleJump: true, facing: p.facing });
+    } else if (!p.jumpDeniedNotified) {
+      p.jumpDeniedNotified = true;
+      match.events.push({ type: 'jumpDenied', playerId: p.id, x: p.x, y: p.y, stage: 2 });
+    }
   }
   // 可变跳高：上升中松开跳跃键截断速度（短按小跳、长按大跳）
   if (!input?.jump && !p.jumpCutDone && p.vy < -180) { p.vy *= F.jumpCutMultiplier; p.jumpCutDone = true; }
@@ -229,11 +307,10 @@ function stepPlayer(match, p, input, dt) {
   // Y 轴
   let ny = p.y + p.vy * dt;
   if (collides(match, p.x, ny)) {
-    if (p.vy > 0) { // 落地：对齐到平台顶
+    if (p.vy > 0) { // 落地：对齐到平台顶（侧面/底面碰撞不算落地，不重置二段跳）
       const pl = match.map.platforms.filter(q => p.x < q.x + q.w && p.x + CONFIG.player.w > q.x && ny + CONFIG.player.h > q.y && p.y + CONFIG.player.h <= q.y + 30)
         .sort((a, b) => a.y - b.y)[0];
-      if (pl) ny = pl.y - CONFIG.player.h;
-      p.onGround = true;
+      if (pl) { ny = pl.y - CONFIG.player.h; p.onGround = true; }
     }
     p.vy = 0;
     if (!collides(match, p.x, ny)) p.y = ny;
@@ -243,7 +320,9 @@ function stepPlayer(match, p, input, dt) {
   if (p.onGround && !p.wasOnGround) {
     match.events.push({ type: 'landed', playerId: p.id, x: p.x, y: p.y, impact: Math.round(Math.max(0, vyBefore)) });
     p.jumpCutDone = true;
+    p.airJumpsLeft = 1; // 落地重置二段跳
   }
+  if (p.onGround) p.airJumpsLeft = 1;
   p.wasOnGround = p.onGround;
   // 坠落淘汰
   if (p.y > CONFIG.world.killY || p.x < -CONFIG.world.killXMargin || p.x > CONFIG.world.width + CONFIG.world.killXMargin) {
@@ -313,7 +392,7 @@ export function snapshot(match) {
       skills: p.skills, cooldowns: p.cooldowns.map(c => Math.round(c * 10) / 10),
       effects: p.effects.map(e => ({ kind: e.kind, value: e.value, remain: Math.round((e.until - match.elapsed) * 10) / 10 })),
       kills: p.kills, damageDealt: Math.round(p.damageDealt),
-      silenced: isSilenced(p), dodging: match.elapsed < p.dodgeUntil,
+      silenced: isSilenced(p), dodging: match.elapsed < p.dodgeUntil, airJumpsLeft: p.airJumpsLeft,
     })),
     projectiles: match.projectiles.map(pr => ({ id: pr.id, skillId: pr.skillId, x: Math.round(pr.x), y: Math.round(pr.y), r: pr.r })),
   };

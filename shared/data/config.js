@@ -8,14 +8,15 @@ export const CONFIG = {
   jumpVelocity: 760,          // px/s，可跳约 192px
   player: { w: 44, h: 64 },
   base: { hp: 100, mp: 50, stamina: 100, speed: 200, defense: 0 },
-  costs: { jumpStamina: 20, dodgeStamina: 25 },
+  costs: { jumpStamina: 20, doubleJumpStamina: 15, dodgeStamina: 25 },
   regen: { staminaPerSec: 10, mpPerSec: 4 },
   dodge: { speed: 620, durationMs: 220, cooldownMs: 700 },
   // 战斗手感（服务端统一判定，真人/AI 同规则）
   feel: {
     coyoteMs: 120,        // 走出平台边缘后仍可起跳的宽限
     jumpBufferMs: 160,    // 落地前提前按跳不吞输入
-    jumpCutMultiplier: 0.52, // 松开跳跃键提前截断上升（可变跳高）
+    jumpCutMultiplier: 0.52, // 松开跳跃键提前截断上升（可变跳高，只作用当前一段）
+    doubleJumpMultiplier: 0.85, // 二段跳跳跃力 = 一段的 85%（约 646px/s）
     groundAccel: 3000,    // 地面加速度 px/s^2（起步顺滑不瞬移）
     groundDecel: 3400,    // 地面减速度
     airAccel: 1500,       // 空中加速度（保留惯性与击退）

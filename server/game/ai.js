@@ -21,6 +21,7 @@ export function createBrain(difficulty = 'normal') {
     nextSkillAt: rand(0.8, 1.6),   // 开局不立刻放技能
     strafeDir: 0, strafeUntil: 0,
     openedWithBuff: false,
+    jumpHoldUntil: 0, pendingJumpAt: 0, // 跳跃需按住才跳得高；二段跳需先松开再按
   };
 }
 
@@ -98,7 +99,8 @@ function think(match, p, brain) {
   const falling = !p.onGround && p.vy > 300 && !groundBelow(match, p, 220);
   if (offStage || (falling && (cx(p) < 520 || cx(p) > CONFIG.world.width - 520))) {
     input.move = Math.sign(CENTER_X - cx(p)) || 1;
-    if (!p.onGround && p.vy > 240 && Math.random() < 0.85) input.jump = true;
+    // 回救：空中下坠时用二段跳（没用过才有），同真人规则耗体力
+    if (!p.onGround && p.vy > 240 && p.airJumpsLeft > 0 && p.stamina >= CONFIG.costs.doubleJumpStamina && Math.random() < 0.9) input.jump = true;
     if (p.onGround && Math.random() < 0.4) input.dodge = true;
     brain.input = input;
     return target;
@@ -143,9 +145,15 @@ function think(match, p, brain) {
     }
     // 随机小跳增加生气（低频）
     if (!input.jump && Math.random() < 0.05) input.jump = true;
-  } else if (p.vy > 420 && !groundBelow(match, p, 200) && Math.random() < 0.6) {
-    input.jump = true; // 空中无处落脚时挣扎一下（体力/落地规则照旧校验）
-    input.move = Math.sign(CENTER_X - cx(p)) || input.move;
+  } else if (!p.onGround && p.airJumpsLeft > 0 && p.stamina >= CONFIG.costs.doubleJumpStamina) {
+    // 二段跳：一段跳到顶/开始下落后，目标还在上方就再跳一段上高台；
+    // 跨大间隙或脚下无平台时二段跳保命。上升初期不浪费（vy 还很负时等一等）
+    const wantHigh = dy < -110 && Math.abs(perceivedDx) < 520 && p.vy > -140;
+    const wantSave = p.vy > 330 && !groundBelow(match, p, 210);
+    if ((wantHigh && Math.random() < 0.92) || (wantSave && Math.random() < 0.85)) {
+      input.jump = true;
+      if (wantSave && !wantHigh) input.move = Math.sign(cx(target) - cx(p)) || Math.sign(CENTER_X - cx(p)) || input.move;
+    }
   }
 
   // 躲投射物：有敌方投射物朝自己飞来
@@ -180,20 +188,33 @@ export function updateBots(match, brains, inputs, castFn) {
   for (const [id, brain] of brains) {
     const p = match.players.find(x => x.id === id);
     if (!p || !p.alive) { inputs.delete(id); continue; }
-    // jump/dodge 是边沿触发：脉冲只保持一 tick
-    if (brain.input.jump || brain.input.dodge) {
-      brain.input = { ...brain.input, jump: false, dodge: false };
+    // dodge 边沿触发脉冲一 tick；jump 需按住约 0.26s 才跳满高度（松键截断），
+    // 二段跳必须先松开再按：想跳但键还按着时，先松开 50ms 再补按。
+    if (brain.input.dodge) brain.input = { ...brain.input, dodge: false };
+    if (brain.pendingJumpAt && now >= brain.pendingJumpAt) {
+      brain.pendingJumpAt = 0;
+      brain.input = { ...brain.input, jump: true };
+      brain.jumpHoldUntil = now + 0.26;
+    } else if (brain.input.jump && now >= brain.jumpHoldUntil) {
+      brain.input = { ...brain.input, jump: false };
     }
     let target = null;
     if (now >= brain.nextThinkAt) {
       brain.nextThinkAt = now + rand(brain.cfg.thinkMin, brain.cfg.thinkMax);
+      const wasJumpHeld = brain.input.jump;
       target = think(match, p, brain);
+      if (brain.input.jump) {
+        if (wasJumpHeld) { brain.input = { ...brain.input, jump: false }; brain.pendingJumpAt = now + 0.06; }
+        else brain.jumpHoldUntil = now + 0.26;
+      }
     } else {
       target = match.players.filter(t => t.alive && t.id !== p.id)
         .sort((a, b) => Math.hypot(cx(a) - cx(p), cy(a) - cy(p)) - Math.hypot(cx(b) - cx(p), cy(b) - cy(p)))[0];
-      // 边缘紧急回救不等思考周期
-      if (cx(p) < 380 || cx(p) > CONFIG.world.width - 380) {
-        brain.input = { move: Math.sign(CENTER_X - cx(p)) || 1, jump: !p.onGround && p.vy > 300, dodge: false };
+      // 边缘紧急回救不等思考周期：空中下坠且二段跳还在就立刻用
+      if ((cx(p) < 380 || cx(p) > CONFIG.world.width - 380) && !brain.input.jump
+        && !p.onGround && p.vy > 300 && p.airJumpsLeft > 0) {
+        brain.input = { move: Math.sign(CENTER_X - cx(p)) || 1, jump: true, dodge: false };
+        brain.jumpHoldUntil = now + 0.26;
       }
     }
     inputs.set(id, { ...brain.input });

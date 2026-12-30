@@ -268,7 +268,27 @@ export class BattleScene extends Phaser.Scene {
       else if (e.kind === 'stamina') this.rise(cx(v), cy(v) + 26, 'riseGreen', 7);
     } else if (e.type === 'jump') {
       const v = this.views.get(e.playerId);
-      if (v) { v.stretchUntil = this.time.now + 160; this.burst(cx(v), v.cont.y + 66, 'white', 5); }
+      if (v) {
+        v.stretchUntil = this.time.now + 160;
+        if (e.stage === 2) {
+          // 二段跳：脚下星环扩散 + 残影 + 小翻滚，跳跃动画帧复用
+          v.flipUntil = this.time.now + 380; v.flipDir = e.facing || 1;
+          this.ring(cx(v), v.cont.y + 68, 56, 0x54f2ff, 420, 5, 0.1);
+          this.ring(cx(v), v.cont.y + 68, 34, 0xffd54f, 340, 3, 0.06);
+          this.spawnGhost(v, 0x54f2ff);
+          this.burst(cx(v), v.cont.y + 64, 'cyan', 12);
+          const star = this.add.star(cx(v), v.cont.y + 66, 4, 5, 14, 0xffd54f, 1).setDepth(47);
+          this.tweens.add({ targets: star, angle: 180, alpha: 0, scale: 1.8, duration: 380, onComplete: () => star.destroy() });
+        } else this.burst(cx(v), v.cont.y + 66, 'white', 5);
+      }
+    } else if (e.type === 'jumpDenied') {
+      // 体力不足跳不起来：自己头顶飘字反馈，输入不被吞（缓冲内体力够了会自动补跳）
+      if (e.playerId === net.playerId) {
+        const t = this.add.text(e.x + 22, e.y - 56, '体力不足', { fontSize: '17px', color: '#ffd54f', fontStyle: 'bold', stroke: '#2a1a05', strokeThickness: 4 }).setOrigin(0.5).setDepth(60);
+        this.tweens.add({ targets: t, y: e.y - 92, alpha: 0, duration: 650, onComplete: () => t.destroy() });
+        const btn = document.getElementById('btn-jump');
+        if (btn) { btn.classList.add('denied'); setTimeout(() => btn.classList.remove('denied'), 320); }
+      }
     } else if (e.type === 'landed') {
       const v = this.views.get(e.playerId);
       if (v) {
@@ -612,7 +632,8 @@ export class BattleScene extends Phaser.Scene {
     const bar = this.add.rectangle(22 - 29, -48, 58, 6, 0x69f0ae).setOrigin(0, 0.5);
     const cont = this.add.container(p.x, p.y, [glow, shadow, aura, spr, status, name, barBg, bar]).setDepth(20);
     v = { cont, spr, bar, name, status, aura, seat, attackUntil: 0, hurtUntil: 0, squashUntil: 0, squashAmt: 0.12,
-      stretchUntil: 0, punchUntil: 0, ghostAt: 0, auraKey: '', phase: Math.random() * 6.28, state: '' };
+      stretchUntil: 0, punchUntil: 0, ghostAt: 0, auraKey: '', phase: Math.random() * 6.28, state: '',
+      flipUntil: 0, flipDir: 1 };
     this.views.set(p.id, v);
     return v;
   }
@@ -683,6 +704,11 @@ export class BattleScene extends Phaser.Scene {
       let bob = 0, rot = 0, sx = 1, sy = 1;
       if (attacking) rot = p.facing * 0.06;
       else if (!p.onGround) rot = Phaser.Math.Clamp(p.vy / 2600, -0.16, 0.2) * p.facing;
+      if (time < v.flipUntil) { // 二段跳小翻滚：后仰一圈的倾斜弧线
+        const prog = 1 - (v.flipUntil - time) / 380;
+        rot += -v.flipDir * Math.sin(prog * Math.PI) * 0.85;
+        bob -= Math.sin(prog * Math.PI) * 6;
+      }
       else if (moving) { bob = -Math.abs(Math.sin(time / 100 + v.phase)) * 2.5; rot = p.facing * 0.05; }
       else bob = Math.sin(time / 480 + v.phase) * 2.2;
       if (time < v.squashUntil) { sy = 1 - v.squashAmt; sx = 1 + v.squashAmt * 0.8; }

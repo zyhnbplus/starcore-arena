@@ -1,1 +1,21 @@
-{"dependencies":{"express":"^4.19.2","socket.io":"^4.7.5"},"description":"《星核平台乱斗》2D 横版手机端联机对战动作游戏最小原型","devDependencies":{"socket.io-client":"^4.7.5"},"engines":{"node":">=18"},"name":"starcore-arena","private":true,"scripts":{"start":"node server/index.js","test":"node scripts/smoke-test.mjs && node scripts/ai-test.mjs"},"type":"module","version":"0.1.0"}
+{
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5"
+  },
+  "description": "《星核平台乱斗》2D 横版手机端联机对战动作游戏最小原型",
+  "devDependencies": {
+    "socket.io-client": "^4.7.5"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "starcore-arena",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node scripts/jump-test.mjs && node scripts/smoke-test.mjs && node scripts/ai-test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
