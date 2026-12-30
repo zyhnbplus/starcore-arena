@@ -48,6 +48,7 @@ export function createMatch(roomPlayers, seed, winMode = 'default') {
       skills: [...rp.skills], cooldowns: [0, 0, 0, 0], // 剩余秒
       effects: [], alive: true, connected: true,
       kills: 0, damageDealt: 0, dodgeUntil: 0, dodgeCdUntil: 0, prevInput: {},
+      lastGroundedAt: -9, jumpBufferUntil: -9, jumpCutDone: true, wasOnGround: true,
       loadout: rp.loadout,
     };
   });
@@ -183,22 +184,38 @@ function stepPlayer(match, p, input, dt) {
 
   const move = clamp(input?.move || 0, -1, 1);
   if (move !== 0) p.facing = move > 0 ? 1 : -1;
+  const F = CONFIG.feel;
+  if (p.onGround) p.lastGroundedAt = now;
   const dodging = now < p.dodgeUntil;
   if (input?.dodge && !p.prevInput.dodge && now >= p.dodgeCdUntil && p.stamina >= CONFIG.costs.dodgeStamina) {
     p.stamina -= CONFIG.costs.dodgeStamina;
     p.dodgeUntil = now + CONFIG.dodge.durationMs / 1000;
     p.dodgeCdUntil = now + CONFIG.dodge.cooldownMs / 1000;
     p.vx = p.facing * CONFIG.dodge.speed;
+    match.events.push({ type: 'dodge', playerId: p.id, x: p.x, y: p.y, facing: p.facing });
   } else if (!dodging) {
+    // 加速度曲线：起步/停步/转向顺滑；击退速度超过移速时只被摩擦慢慢吃掉
     const targetVx = move * currentSpeed(p);
-    // 地面快速响应，空中保留惯性（击退不被立刻吃掉）
-    p.vx = p.onGround ? targetVx : p.vx + (targetVx - p.vx) * Math.min(1, dt * 6);
+    let accel = p.onGround ? (move !== 0 ? F.groundAccel : F.groundDecel) : F.airAccel;
+    if (move !== 0 && Math.sign(p.vx) !== 0 && Math.sign(p.vx) !== Math.sign(move)) accel *= F.turnBoost;
+    if (Math.abs(p.vx) > Math.abs(targetVx) && Math.sign(p.vx) === Math.sign(targetVx) && move !== 0 && !p.onGround) accel *= 0.35; // 空中击退保留
+    const dv = targetVx - p.vx, maxDv = accel * dt;
+    p.vx += clamp(dv, -maxDv, maxDv);
   }
-  if (input?.jump && !p.prevInput.jump && p.onGround && p.stamina >= CONFIG.costs.jumpStamina) {
+  // 跳跃：输入缓冲 + 土狼时间（短按/提前按/边缘按都不吞）
+  if (input?.jump && !p.prevInput.jump) p.jumpBufferUntil = now + F.jumpBufferMs / 1000;
+  const canJump = p.onGround || (now - p.lastGroundedAt) * 1000 <= F.coyoteMs;
+  if (now <= p.jumpBufferUntil && canJump && p.stamina >= CONFIG.costs.jumpStamina) {
     p.stamina -= CONFIG.costs.jumpStamina;
     p.vy = -CONFIG.jumpVelocity; p.onGround = false;
+    p.jumpBufferUntil = -9; p.lastGroundedAt = -9; p.jumpCutDone = false;
+    match.events.push({ type: 'jump', playerId: p.id, x: p.x, y: p.y });
   }
+  // 可变跳高：上升中松开跳跃键截断速度（短按小跳、长按大跳）
+  if (!input?.jump && !p.jumpCutDone && p.vy < -180) { p.vy *= F.jumpCutMultiplier; p.jumpCutDone = true; }
+  if (p.vy >= 0) p.jumpCutDone = true;
   p.prevInput = { move, jump: !!input?.jump, dodge: !!input?.dodge };
+  const vyBefore = p.vy;
 
   p.vy += CONFIG.gravity * dt;
   p.vy = Math.min(p.vy, 1400);
@@ -223,6 +240,11 @@ function stepPlayer(match, p, input, dt) {
   } else { p.y = ny; if (p.vy !== 0) p.onGround = false; }
   if (p.vy === 0 && collides(match, p.x, p.y + 2)) p.onGround = true;
 
+  if (p.onGround && !p.wasOnGround) {
+    match.events.push({ type: 'landed', playerId: p.id, x: p.x, y: p.y, impact: Math.round(Math.max(0, vyBefore)) });
+    p.jumpCutDone = true;
+  }
+  p.wasOnGround = p.onGround;
   // 坠落淘汰
   if (p.y > CONFIG.world.killY || p.x < -CONFIG.world.killXMargin || p.x > CONFIG.world.width + CONFIG.world.killXMargin) {
     eliminate(match, p, null, 'fall');
@@ -291,7 +313,7 @@ export function snapshot(match) {
       skills: p.skills, cooldowns: p.cooldowns.map(c => Math.round(c * 10) / 10),
       effects: p.effects.map(e => ({ kind: e.kind, value: e.value, remain: Math.round((e.until - match.elapsed) * 10) / 10 })),
       kills: p.kills, damageDealt: Math.round(p.damageDealt),
-      silenced: isSilenced(p),
+      silenced: isSilenced(p), dodging: match.elapsed < p.dodgeUntil,
     })),
     projectiles: match.projectiles.map(pr => ({ id: pr.id, skillId: pr.skillId, x: Math.round(pr.x), y: Math.round(pr.y), r: pr.r })),
   };

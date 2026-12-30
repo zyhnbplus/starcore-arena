@@ -11,6 +11,16 @@ export const CONFIG = {
   costs: { jumpStamina: 20, dodgeStamina: 25 },
   regen: { staminaPerSec: 10, mpPerSec: 4 },
   dodge: { speed: 620, durationMs: 220, cooldownMs: 700 },
+  // 战斗手感（服务端统一判定，真人/AI 同规则）
+  feel: {
+    coyoteMs: 120,        // 走出平台边缘后仍可起跳的宽限
+    jumpBufferMs: 160,    // 落地前提前按跳不吞输入
+    jumpCutMultiplier: 0.52, // 松开跳跃键提前截断上升（可变跳高）
+    groundAccel: 3000,    // 地面加速度 px/s^2（起步顺滑不瞬移）
+    groundDecel: 3400,    // 地面减速度
+    airAccel: 1500,       // 空中加速度（保留惯性与击退）
+    turnBoost: 1.7,       // 反向移动时加速倍率（转向跟手）
+  },
   winModes: [
     { id: 'default', name: '默认：淘汰 + 3击杀 + 时间到血量胜' },
     { id: 'timeHp', name: '时间到血量高者胜' },
