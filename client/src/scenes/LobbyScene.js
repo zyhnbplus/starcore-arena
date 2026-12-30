@@ -34,7 +34,7 @@ export class LobbyScene extends Phaser.Scene {
     this.inRoom = false;
     this.el.innerHTML = `
       <div class="hero-wrap"><img class="hero-img" src="/assets/hero-attack.png" alt="星核战士">
-      <div><h1>⭐ 星核平台乱斗</h1><div class="sub">2-4人联机 · 可加AI陪练单人开打 · 选装备与技能卡 · 平台乱斗 180 秒</div></div>
+      <div><h1>⭐ 星核平台乱斗</h1><div class="sub">2-4人联机 · 可加AI陪练 · 180 秒平台乱斗</div></div>
       <img class="hero-img flip" src="/assets/hero-run.png" alt="星核战士"></div>
       <div class="card">
         <div class="row"><input id="name" placeholder="你的昵称" maxlength="12" style="flex:1">
@@ -43,7 +43,8 @@ export class LobbyScene extends Phaser.Scene {
         <button id="join" class="ghost">加入房间</button></div>
         <div id="msg"></div>
       </div>
-      <div class="card" style="font-size:13px;color:#aebcf2">📱 手机点右上角「⛶ 全屏」体验最佳（横屏、无浏览器栏遮挡）。操作：左下摇杆移动（推得越远跑得越快），右下大圆 ⚔️ 普攻三段连斩（无消耗），旁边跳跃/闪避，上排技能1-4，可多指同时按；桌面 A/D 移动、空格跳、Shift 闪避、J 普攻、U/I/O/P 技能。空中再按一次跳跃=二段跳；平台是单向的，一段跳可直接穿台上顶，站在平台上摇杆下拉+跳跃（桌面 S/↓+空格）可穿台下落。初始属性人人一致，装备含正负词条。</div>`;
+      <details class="card help-card"><summary>📖 操作说明（手机点右上角「⛶ 全屏」体验最佳）</summary>
+      <div style="margin-top:6px">左下摇杆移动（推得越远跑得越快），右下大圆 ⚔️ 普攻三段连斩（无消耗），旁边跳跃/闪避，上排技能1-4，可多指同时按；桌面 A/D 移动、空格跳、Shift 闪避、J 普攻、U/I/O/P 技能。空中再按一次跳跃=二段跳；平台是单向的，一段跳可直接穿台上顶，站在平台上摇杆下拉+跳跃（桌面 S/↓+空格）可穿台下落。初始属性人人一致，装备含正负词条。</div></details>`;
     const name = () => this.el.querySelector('#name').value.trim() || '玩家';
     const msg = (t) => { this.el.querySelector('#msg').textContent = t; };
     this.el.querySelector('#create').onclick = async () => {
